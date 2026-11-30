@@ -336,6 +336,18 @@ services:
       args:
         PRODUCTION: "1" # remove this if you want to run tests or lints inside the docker build
     restart: always
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import httpx; httpx.get('http://localhost:8100/health', timeout=5).raise_for_status()",
+        ]
+      interval: 10s
+      retries: 10
+      start_period: 10s
+      timeout: 10s
     ports:
       - "8100:8100"
     networks:

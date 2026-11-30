@@ -169,6 +169,18 @@ services:
     container_name: ihub-mcp
     image: ghcr.io/intersect-sdk/ihub-mcp:${IHUB_VERSION:-latest}
     restart: always
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import httpx; httpx.get('http://localhost:8100/health', timeout=5).raise_for_status()",
+        ]
+      interval: 10s
+      retries: 10
+      start_period: 10s
+      timeout: 10s
     environment:
       IHUB_SERVER_HOST: ihub-server
       IHUB_SERVER_PORT: 8000
