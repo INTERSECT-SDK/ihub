@@ -4,7 +4,7 @@ from typing import Annotated
 from fastapi import Depends, HTTPException
 from starlette.requests import HTTPConnection
 
-from ihub_server.db import SessionDep, UserDep, create_session, validate_user_session
+from ihub_server.db import SessionDep, UserDep, create_session, engine, validate_user_session
 from ihub_server.services.agents import AgentService
 from ihub_server.services.auth import AuthService
 from ihub_server.services.brokers import (
@@ -188,8 +188,8 @@ def get_jupyterhub_service() -> JupyterHubService:
 
 
 def get_healthcheck_service() -> HealthcheckService:
-    """Create a healthcheck service."""
-    return HealthcheckService()
+    """Create a readiness check against the app database engine."""
+    return HealthcheckService(engine)
 
 
 def get_orchestrator_service() -> OrchestratorService:
