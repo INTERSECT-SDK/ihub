@@ -44,8 +44,7 @@ def test_chat_websocket_closes_stored_guest_session_with_4401(client, app, monke
                 "email": "legacy@example.com",
             }
 
-    redis = SimpleNamespace(json=lambda: RedisJson(), ping=lambda: False)
-    monkeypatch.setattr(app.state, "redis", redis)
+    monkeypatch.setattr(app.state.redis, "json", lambda: RedisJson())
     client.cookies.set("IHUB_SESSION", "legacy-session")
 
     with pytest.raises(WebSocketDisconnect) as exc_info:

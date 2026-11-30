@@ -61,10 +61,10 @@ class DummyRedis:
     async def set(self, *_args, **_kwargs):
         return None
 
-    def ping(self) -> bool:
+    async def ping(self) -> bool:
         return False
 
-    async def close(self) -> None:
+    async def aclose(self) -> None:
         return None
 
 

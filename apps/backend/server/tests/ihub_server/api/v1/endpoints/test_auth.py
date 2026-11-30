@@ -16,8 +16,7 @@ def test_stored_guest_session_is_rejected(client, app, monkeypatch):
                 "email": "legacy@example.com",
             }
 
-    redis = SimpleNamespace(json=lambda: RedisJson(), ping=lambda: False)
-    monkeypatch.setattr(app.state, "redis", redis)
+    monkeypatch.setattr(app.state.redis, "json", lambda: RedisJson())
     client.cookies.set("IHUB_SESSION", "legacy-session")
 
     response = client.get("/api/v1/auth/user")
