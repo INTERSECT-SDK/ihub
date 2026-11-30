@@ -49,6 +49,8 @@ expect "marketplace UI /" 200 "$(status_of --location "$BASE_URL/")"
 expect "docs /docs/" 200 "$(status_of "$BASE_URL/docs/")"
 expect "JupyterHub /ijupyterhub/hub/health" 200 \
   "$(status_of "$BASE_URL/ijupyterhub/hub/health")"
+expect "MCP health /ihub_mcp/health" 200 \
+  "$(status_of "$BASE_URL/ihub_mcp/health")"
 expect "MCP initialize /ihub_mcp/mcp" 200 "$(status_of \
   --request POST \
   --header 'Content-Type: application/json' \

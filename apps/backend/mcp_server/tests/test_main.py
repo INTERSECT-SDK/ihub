@@ -1,6 +1,8 @@
 import unittest
 from unittest.mock import patch
 
+from fastapi.testclient import TestClient
+
 import main
 from tool_registry import TOOL_REGISTRY
 
@@ -26,3 +28,13 @@ class CreateMcpServerTests(unittest.TestCase):
         assert result is mcp_instance
         mock_fastmcp.assert_called_once_with('ihub-mcp-server')
         mock_register_enabled_tools.assert_called_once_with(mcp_instance, main.ENABLED_TOOLS)
+
+
+class HealthRouteTests(unittest.TestCase):
+    def test_health_returns_ok_without_mcp_session(self) -> None:
+        client = TestClient(main.create_mcp_server(enabled_tools={}).http_app())
+
+        response = client.get('/health')
+
+        assert response.status_code == 200
+        assert response.json() == {'status': 'ok'}
