@@ -219,8 +219,8 @@ def test_lifespan_starts_and_stops_campaign_event_manager(monkeypatch):
             calls.append(("stream-shutdown", None))
 
     class FakeRedis:
-        def ping(self):
-            return False
+        async def aclose(self):
+            return None
 
     async def scenario():
         app = SimpleNamespace(state=SimpleNamespace())
@@ -289,8 +289,11 @@ def test_lifespan_starts_stream_before_seed_and_stops_after_broker_clients(monke
             calls.append(("broker-status", broker_id, status))
 
     class FakeRedis:
-        def ping(self):
+        async def ping(self):
             return False
+
+        async def aclose(self):
+            calls.append("redis-close")
 
     async def _async_value(value):
         return value
@@ -326,4 +329,5 @@ def test_lifespan_starts_stream_before_seed_and_stops_after_broker_clients(monke
         ("broker-status", 1, "disconnected"),
         "broker-terminate",
         "stream-shutdown",
+        "redis-close",
     ]
