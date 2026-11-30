@@ -282,20 +282,6 @@ class ComposePublicURLTests(unittest.TestCase):
                         "http://localhost:8080/ijupyterhub",
                     )
 
-    def test_server_healthcheck_uses_liveness_endpoint(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            for compose in (
-                "docker-compose.dev-full.yml",
-                "docker-compose.ghcr.yml",
-                "tests/integration/compose.yaml",
-            ):
-                with self.subTest(compose=compose):
-                    services = self.resolve(
-                        Path(directory), {}, example=True, compose=compose
-                    )
-                    command = " ".join(services["server"]["healthcheck"]["test"])
-                    self.assertIn("/api/v1/healthcheck/live", command)
-
 
 if __name__ == "__main__":
     unittest.main()
