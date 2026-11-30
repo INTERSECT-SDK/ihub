@@ -1,0 +1,74 @@
+name: Compose Tests
+
+# Docker Compose and the Helm chart are both supported deployment targets.
+# These jobs start the Compose stacks from images built from this commit and
+# check them end to end (see tests/smoke and tests/integration).
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  compose-smoke:
+    name: compose smoke (docker-compose.ghcr.yml)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      IHUB_VERSION: ci
+      COMPOSE: docker compose -f docker-compose.ghcr.yml -f docker-compose.ghcr.build.yml
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build iHub images from this commit
+        run: $COMPOSE build
+
+      - name: Start the stack
+        run: $COMPOSE up --detach --wait --wait-timeout 600
+
+      - name: Smoke checks
+        run: tests/smoke/compose_smoke.sh
+
+      - name: Show logs on failure
+        if: failure()
+        run: $COMPOSE logs --no-color --timestamps
+
+      - name: Tear down
+        if: always()
+        run: $COMPOSE down --volumes --remove-orphans
+
+  integration:
+    name: integration (${{ matrix.broker && 'seed broker' || 'no broker' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        broker: ["", "1"]
+    env:
+      IT_BROKER: ${{ matrix.broker }}
+      COMPOSE: docker compose -f tests/integration/compose.yaml
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build and start the integration stack
+        run: $COMPOSE up --build --detach --wait --wait-timeout 600
+
+      - name: Run integration tests
+        run: $COMPOSE run --rm tests
+
+      - name: Show logs on failure
+        if: failure()
+        run: $COMPOSE logs --no-color --timestamps
+
+      - name: Tear down
+        if: always()
+        run: $COMPOSE down --volumes --remove-orphans

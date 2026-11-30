@@ -1,0 +1,50 @@
+# Build the iHub images from this checkout instead of pulling them from GHCR.
+# Layer it over docker-compose.ghcr.yml to run the published-image stack with
+# local changes, as the Compose smoke test in CI does:
+#
+#   IHUB_VERSION=local docker compose -p ihub-smoke \
+#     -f docker-compose.ghcr.yml -f docker-compose.ghcr.build.yml \
+#     up --build --detach --wait
+#
+# Keep the contexts, Dockerfiles, and targets in sync with the build matrix in
+# .github/workflows/publish-images.yaml.
+
+x-build-args: &build-args
+  PRODUCTION: "1"
+  NEXT_PUBLIC_VERSION: ${IHUB_VERSION:-local}
+
+services:
+  ui:
+    build:
+      context: .
+      dockerfile: apps/frontend/hub/Dockerfile
+      target: runner
+      args: *build-args
+  marketplace:
+    build:
+      context: .
+      dockerfile: apps/frontend/marketplace/Dockerfile
+      target: runner
+      args: *build-args
+  docs:
+    build:
+      context: apps/frontend/docs
+      dockerfile: Dockerfile
+      args: *build-args
+  server:
+    build:
+      context: apps/backend/server
+      dockerfile: Dockerfile
+      target: runtime
+      args: *build-args
+  ihub-jupyterhub:
+    build:
+      context: apps/backend/jupyter_hub
+      dockerfile: Dockerfile
+      args: *build-args
+  mcp:
+    build:
+      context: apps/backend/mcp_server
+      dockerfile: Dockerfile
+      target: runtime
+      args: *build-args
