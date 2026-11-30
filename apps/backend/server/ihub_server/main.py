@@ -149,9 +149,8 @@ async def lifespan(app: FastAPI):
 
     await app.state.lifecycle_message_stream.shutdown()
 
-    # Close Redis connection
-    if app.state.redis.ping():
-        await app.state.redis.close()
+    # Release the Redis connection pool; this does not need Redis to be reachable.
+    await app.state.redis.aclose()
 
     _log.info("Graceful shutdown complete")
 
