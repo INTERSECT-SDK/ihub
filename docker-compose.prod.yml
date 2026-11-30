@@ -18,6 +18,19 @@ services:
     environment:
       PORT: 3000
     restart: always
+    healthcheck:
+      # Next standalone binds to $HOSTNAME (the container id), not localhost.
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://' + require('os').hostname() + ':3000/hub/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 10s
+      retries: 10
+      start_period: 10s
+      timeout: 10s
     ports:
       - 3000:3000
     networks:
@@ -34,6 +47,19 @@ services:
     environment:
       PORT: 3001
     restart: always
+    healthcheck:
+      # Next standalone binds to $HOSTNAME (the container id), not localhost.
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://' + require('os').hostname() + ':3001/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 10s
+      retries: 10
+      start_period: 10s
+      timeout: 10s
     ports:
       - "3001:3001"
     networks:

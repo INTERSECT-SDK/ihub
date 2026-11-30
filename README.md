@@ -229,6 +229,23 @@ OAuth-only are unused in `dev_bypass`; configure them when enabling OAuth.
 Replace all development URLs, secrets, and provider credentials before using a
 production deployment.
 
+#### Paths fixed at image build time
+
+The frontend images bake some values in when they are built. Any proxy or
+Kubernetes ingress in front of them must keep these paths, and changing a
+value means rebuilding the image:
+
+- **Hub UI** is built with Next.js `basePath: '/hub'`
+  (`apps/frontend/hub/next.config.mjs`), so it must be served at `/hub`. Its
+  probe endpoint is `/hub/health`.
+- **Marketplace UI** is served at `/`. Its probe endpoint is `/health`.
+- **`NEXT_PUBLIC_VERSION`** is inlined into the Hub's browser bundle at build
+  time; setting it on a running container has no effect. Published images use
+  the release version.
+
+The docs page loads docsify, its theme, and the Markdown pages from relative
+paths, so it is not tied to the `/docs/` prefix that Compose uses.
+
 Configuration regression checks (Python standard library and Docker Compose;
 the Nginx header test also needs a running Docker daemon and a local
 `nginx:1.29` image, fetched with `docker pull nginx:1.29`):

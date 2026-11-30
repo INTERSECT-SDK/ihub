@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,13 @@ MCP_REQUEST = {
         "clientInfo": {"name": "compose-smoke", "version": "0"},
     },
 }
+
+
+# Air-gapped clusters cannot reach a CDN, so the docs page must load only
+# assets vendored next to it.
+DOCS_PATH = "/docs/"
+DOCS_EXTERNAL_ASSET = re.compile(r'(?:src|href)="(?:https?:)?//')
+DOCS_VENDOR_ASSET = re.compile(r'(?:src|href)="(vendor/[^"]+)"')
 
 
 class SmokeCheckFailed(RuntimeError):
@@ -170,8 +178,32 @@ def validate_mcp_response(body: Path, content_type: str) -> None:
         raise SmokeCheckFailed(f"{MCP_PATH}: HTTP 200, {exc}") from exc
 
 
+def check_docs_assets(base_url: str, directory: Path) -> None:
+    """Require the docs page to load only local vendored assets."""
+    page_file = directory / "docs-page"
+    check(base_url, DOCS_PATH, output=str(page_file))
+    page = page_file.read_text(encoding="utf-8", errors="replace")
+    external = DOCS_EXTERNAL_ASSET.findall(page)
+    if external:
+        raise SmokeCheckFailed(
+            f"{DOCS_PATH}: {len(external)} external asset reference(s)"
+        )
+    for asset in DOCS_VENDOR_ASSET.findall(page):
+        asset_file = directory / "docs-asset"
+        check(base_url, f"{DOCS_PATH}{asset}", output=str(asset_file))
+        if asset.endswith(".css") and "@import" in asset_file.read_text(
+            encoding="utf-8", errors="replace"
+        ):
+            raise SmokeCheckFailed(f"{DOCS_PATH}{asset}: CSS uses @import")
+
+
 def run_checks(
-    base_url: str, startup_timeout: float, directory: Path, *, check_mcp_health: bool
+    base_url: str,
+    startup_timeout: float,
+    directory: Path,
+    *,
+    check_mcp_health: bool,
+    check_frontend_build: bool,
 ) -> None:
     jar = str(directory / "cookies")
     check(base_url, "/api/v1/healthcheck", startup_timeout=startup_timeout)
@@ -193,10 +225,17 @@ def run_checks(
     )
     for path, curl_args in (
         ("/", ("--location",)),
-        ("/docs/", ()),
+        (DOCS_PATH, ()),
         ("/ijupyterhub/hub/health", ()),
     ):
         check(base_url, path, startup_timeout=startup_timeout, curl_args=curl_args)
+
+    # Published images that predate the UI health routes and vendored docs
+    # assets would fail these, so they run only against current builds.
+    if check_frontend_build:
+        for path in ("/hub/health", "/health"):
+            check(base_url, path, startup_timeout=startup_timeout)
+        check_docs_assets(base_url, directory)
 
     if check_mcp_health:
         check(base_url, "/ihub_mcp/health", startup_timeout=startup_timeout)
@@ -233,6 +272,7 @@ def main() -> int:
                 startup_timeout,
                 Path(directory),
                 check_mcp_health=os.environ.get("CHECK_MCP_HEALTH") == "1",
+                check_frontend_build=os.environ.get("CHECK_FRONTEND_BUILD") == "1",
             )
     except (OSError, SmokeCheckFailed, ValueError) as exc:
         print(f"FAIL  {exc}", file=sys.stderr)

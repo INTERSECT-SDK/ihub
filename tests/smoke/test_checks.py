@@ -15,12 +15,18 @@ RUNNER = Path(__file__).with_name("checks.py")
 READINESS = "/api/v1/healthcheck"
 MCP = "/ihub_mcp/mcp"
 MCP_HEALTH = "/ihub_mcp/health"
+HUB_HEALTH = "/hub/health"
+MARKETPLACE_HEALTH = "/health"
+# Published images that predate these routes answer 404.
+BUILD_ONLY_ROUTES = (MCP_HEALTH, HUB_HEALTH, MARKETPLACE_HEALTH)
 
 
 class SmokeRunnerTests(unittest.TestCase):
     def setUp(self):
         self.requests = Counter()
         self.responses = {}
+        self.bodies = {}
+        self.missing_routes = set(BUILD_ONLY_ROUTES)
         self.hub_destination = "/hub/project"
         self.hold_response = Event()
         self.mcp_response = {
@@ -53,7 +59,7 @@ class SmokeRunnerTests(unittest.TestCase):
             def do_GET(self):
                 fixture.requests[self.path] += 1
                 actions = fixture.responses.get(self.path, [])
-                default_status = 404 if self.path == MCP_HEALTH else 200
+                default_status = 404 if self.path in fixture.missing_routes else 200
                 action = actions.pop(0) if actions else default_status
                 if action == "truncated":
                     self.reply(200, b"short", length=20)
@@ -80,7 +86,7 @@ class SmokeRunnerTests(unittest.TestCase):
                     else:
                         self.reply(200)
                 else:
-                    self.reply(200)
+                    self.reply(200, fixture.bodies.get(self.path, b""))
 
             def do_POST(self):
                 fixture.requests[self.path] += 1
@@ -113,7 +119,7 @@ class SmokeRunnerTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.addCleanup(self.hold_response.set)
 
-    def run_smoke(self, timeout=3, *, check_mcp_health=False):
+    def run_smoke(self, timeout=3, *, check_mcp_health=False, check_frontend_build=False):
         env = os.environ | {
             "BASE_URL": f"http://127.0.0.1:{self.server.server_port}",
             "READY_TIMEOUT_SECONDS": str(timeout),
@@ -121,8 +127,11 @@ class SmokeRunnerTests(unittest.TestCase):
             "no_proxy": "127.0.0.1,localhost",
         }
         env.pop("CHECK_MCP_HEALTH", None)
+        env.pop("CHECK_FRONTEND_BUILD", None)
         if check_mcp_health:
             env["CHECK_MCP_HEALTH"] = "1"
+        if check_frontend_build:
+            env["CHECK_FRONTEND_BUILD"] = "1"
         return subprocess.run(
             [sys.executable, str(RUNNER)],
             env=env,
@@ -131,6 +140,9 @@ class SmokeRunnerTests(unittest.TestCase):
             timeout=20,
             check=False,
         )
+
+    def serve_current_frontend_build(self):
+        self.missing_routes -= {HUB_HEALTH, MARKETPLACE_HEALTH}
 
     def assert_passed(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -146,13 +158,17 @@ class SmokeRunnerTests(unittest.TestCase):
         self.responses["/hub"] = [502]
         self.responses["/ijupyterhub/hub/health"] = [504]
         self.responses[MCP_HEALTH] = [502, 200]
+        self.responses[HUB_HEALTH] = [502, 200]
+        self.responses[MARKETPLACE_HEALTH] = [503, 200]
         self.responses[MCP] = [503]
-        self.assert_passed(self.run_smoke(check_mcp_health=True))
+        self.assert_passed(self.run_smoke(check_mcp_health=True, check_frontend_build=True))
         for path in (
             READINESS,
             "/hub",
             "/ijupyterhub/hub/health",
             MCP_HEALTH,
+            HUB_HEALTH,
+            MARKETPLACE_HEALTH,
             MCP,
         ):
             self.assertEqual(self.requests[path], 2)
@@ -276,3 +292,58 @@ class SmokeRunnerTests(unittest.TestCase):
                 with self.subTest(media_type=media_type, result=result):
                     self.mcp_response["result"] = result
                     self.assert_failed(self.run_smoke(), MCP, "HTTP 200", f"result.{field}")
+
+    def test_docs_with_local_vendor_assets_passes(self):
+        self.serve_current_frontend_build()
+        self.bodies["/docs/"] = (
+            b'<link href="vendor/theme.css"><script src="vendor/app.js"></script>'
+        )
+        self.bodies["/docs/vendor/theme.css"] = b"body { color: black; }"
+        self.assert_passed(self.run_smoke(check_frontend_build=True))
+        self.assertEqual(self.requests["/docs/vendor/theme.css"], 1)
+        self.assertEqual(self.requests["/docs/vendor/app.js"], 1)
+
+    def test_docs_external_asset_fails(self):
+        self.serve_current_frontend_build()
+        for reference in (b"https://cdn.example/app.js", b"//cdn.example/app.js"):
+            with self.subTest(reference=reference):
+                self.bodies["/docs/"] = b'<script src="' + reference + b'"></script>'
+                self.assert_failed(
+                    self.run_smoke(check_frontend_build=True), "/docs/", "external asset"
+                )
+
+    def test_docs_missing_vendor_asset_fails(self):
+        self.serve_current_frontend_build()
+        self.bodies["/docs/"] = b'<script src="vendor/app.js"></script>'
+        self.responses["/docs/vendor/app.js"] = [404]
+        self.assert_failed(
+            self.run_smoke(check_frontend_build=True), "/docs/vendor/app.js", "HTTP 404"
+        )
+
+    def test_docs_css_import_fails(self):
+        self.serve_current_frontend_build()
+        self.bodies["/docs/"] = b'<link href="vendor/theme.css">'
+        self.bodies["/docs/vendor/theme.css"] = b'@import url("https://cdn.example/x.css");'
+        self.assert_failed(
+            self.run_smoke(check_frontend_build=True), "/docs/vendor/theme.css", "@import"
+        )
+
+    def test_default_run_skips_frontend_build_checks_for_published_images(self):
+        self.bodies["/docs/"] = b'<script src="https://cdn.example/docsify.js"></script>'
+        self.assert_passed(self.run_smoke())
+        self.assertEqual(self.requests[HUB_HEALTH], 0)
+        self.assertEqual(self.requests[MARKETPLACE_HEALTH], 0)
+
+    def test_opted_in_run_requires_frontend_health_routes(self):
+        for path in (HUB_HEALTH, MARKETPLACE_HEALTH):
+            with self.subTest(path=path):
+                self.missing_routes = {path}
+                self.assert_failed(
+                    self.run_smoke(check_frontend_build=True), path, "HTTP 404"
+                )
+
+    def test_opted_in_run_passes_with_frontend_health_routes(self):
+        self.serve_current_frontend_build()
+        self.assert_passed(self.run_smoke(check_frontend_build=True))
+        self.assertEqual(self.requests[HUB_HEALTH], 1)
+        self.assertEqual(self.requests[MARKETPLACE_HEALTH], 1)
