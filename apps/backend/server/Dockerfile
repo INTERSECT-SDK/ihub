@@ -53,6 +53,12 @@ COPY alembic.ini alembic.ini
 ENV PATH="/app/.venv/bin:$PATH"
 EXPOSE 8000
 
+# Run as a fixed numeric non-root user so Kubernetes runAsNonRoot can verify it.
+# 1000:100 matches the Jupyter images that share the ihub_projects volume.
+# Application files stay root-owned and read-only to this user.
+RUN useradd --uid 1000 --gid 100 --create-home --shell /usr/sbin/nologin ihub
+USER 1000:100
+
 # Override CMD at container runtime for tests. Campaign event listener ownership
 # is process-local, so Settings constrains UVICORN_WORKERS to 1. Scale by running
 # one backend process until cross-process listener coordination is implemented.
