@@ -111,6 +111,9 @@ c.DockerSpawner.debug = True
 # Persist hub data on volume mounted inside container
 c.JupyterHub.cookie_secret_file = "/data/jupyterhub_cookie_secret"
 c.JupyterHub.db_url = "sqlite:////data/jupyterhub.sqlite"
+# The default PID file is in the working directory, which is not writable by the
+# image's non-root user.
+c.ConfigurableHTTPProxy.pid_file = "/tmp/jupyterhub-proxy.pid"
 
 
 def _is_dev_bypass_enabled() -> bool:
