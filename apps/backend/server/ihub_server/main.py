@@ -16,6 +16,7 @@ from .redis import init_redis_pool
 from .services.brokers import BrokerConnectionService, BrokerService
 from .services.campaign_events import CampaignEventManager
 from .services.errors import BrokerConnectionError, ConflictError, NotFoundError
+from .services.healthcheck import HealthcheckService
 from .services.lifecycle_message_stream import LifecycleMessageStreamManager
 from .services.upload_locks import UploadLockManager
 
@@ -108,6 +109,8 @@ async def lifespan(app: FastAPI):
     # For brokers added through the UI
     app.state.intersect_clients = {}
     app.state.upload_lock_manager = UploadLockManager()
+    healthcheck_service = HealthcheckService(settings)
+    app.state.healthcheck_service = healthcheck_service
     app.state.lifecycle_message_stream = LifecycleMessageStreamManager()
     await app.state.lifecycle_message_stream.start()
 
@@ -130,7 +133,10 @@ async def lifespan(app: FastAPI):
     app.state.campaign_event_manager = CampaignEventManager(create_session)
     await app.state.campaign_event_manager.start()
 
-    yield
+    try:
+        yield
+    finally:
+        await healthcheck_service.close()
 
     # On cleanup
     _log.info("Shutting down gracefully")

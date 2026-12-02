@@ -89,12 +89,18 @@ services:
     restart: always
     healthcheck:
       test:
-        [
-          "CMD",
-          "python3",
-          "-c",
-          "import httpx; httpx.get('http://localhost:8000/api/v1/healthcheck/live', timeout=5).raise_for_status()",
-        ]
+        - CMD
+        - python3
+        - -c
+        - |
+          import httpx
+
+          base = "http://localhost:8000"
+          response = httpx.get(f"{base}/api/v1/healthcheck/live", timeout=4)
+          # Published images predating liveness still expose OpenAPI.
+          if response.status_code == 404:
+              response = httpx.get(f"{base}/openapi.json", timeout=4)
+          response.raise_for_status()
       interval: 10s
       retries: 10
       start_period: 20s
@@ -139,9 +145,13 @@ services:
       SCOPE: ${SCOPE:-openid email}
       CLIENT_ID: ${CLIENT_ID:-dev-placeholder}
       CLIENT_SECRET: ${CLIENT_SECRET:-dev-placeholder}
-      KEYCLOAK_AUTHORIZE_URL: ${KEYCLOAK_AUTHORIZE_URL:-${keycloak_authorize_url:-http://ihub-keycloak:8080/auth/realms/master/protocol/openid-connect/auth}}
-      KEYCLOAK_TOKEN_URL: ${KEYCLOAK_TOKEN_URL:-${keycloak_token_url:-http://ihub-keycloak:8080/auth/realms/master/protocol/openid-connect/token}}
-      KEYCLOAK_JWKS_URL: ${KEYCLOAK_JWKS_URL:-${keycloak_jwks_url:-http://ihub-keycloak:8080/auth/realms/master/protocol/openid-connect/certs}}
+      KEYCLOAK_AUTHORIZE_URL: &keycloak_authorize_url ${KEYCLOAK_AUTHORIZE_URL:-${keycloak_authorize_url:-http://ihub-keycloak:8080/auth/realms/master/protocol/openid-connect/auth}}
+      KEYCLOAK_TOKEN_URL: &keycloak_token_url ${KEYCLOAK_TOKEN_URL:-${keycloak_token_url:-http://ihub-keycloak:8080/auth/realms/master/protocol/openid-connect/token}}
+      KEYCLOAK_JWKS_URL: &keycloak_jwks_url ${KEYCLOAK_JWKS_URL:-${keycloak_jwks_url:-http://ihub-keycloak:8080/auth/realms/master/protocol/openid-connect/certs}}
+      # Older pinned server images require these lowercase setting names.
+      keycloak_authorize_url: *keycloak_authorize_url
+      keycloak_token_url: *keycloak_token_url
+      keycloak_jwks_url: *keycloak_jwks_url
       OAUTH_REDIRECT_URL: ${OAUTH_REDIRECT_URL:-http://localhost:${IHUB_HTTP_PORT:-8080}/hub/auth}
       OAUTH_CALLBACK_URL: ${OAUTH_CALLBACK_URL:-http://localhost:${IHUB_HTTP_PORT:-8080}/api/v1/auth/callback}
       OAUTH_UNAUTHORIZED_REDIRECT_URL: ${OAUTH_UNAUTHORIZED_REDIRECT_URL:-http://localhost:${IHUB_HTTP_PORT:-8080}/hub/unauthorized}

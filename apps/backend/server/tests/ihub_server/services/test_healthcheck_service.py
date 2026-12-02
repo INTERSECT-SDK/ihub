@@ -1,61 +1,116 @@
 import asyncio
+from unittest.mock import AsyncMock
 
-import sqlalchemy as sa
+import psycopg
+import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from ihub_server.core.environment import settings
 from ihub_server.services.healthcheck import HealthcheckService
 
 
-class FakeRedis:
-    def __init__(self, *, error: Exception | None = None, delay_seconds: float = 0) -> None:
-        self._error = error
-        self._delay_seconds = delay_seconds
-
-    async def ping(self) -> bool:
-        await asyncio.sleep(self._delay_seconds)
-        if self._error:
-            raise self._error
-        return True
+@pytest.fixture
+def database(monkeypatch):
+    connection = AsyncMock(spec=psycopg.AsyncConnection)
+    connect = AsyncMock(return_value=connection)
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", connect)
+    return connect, connection
 
 
-def _reachable_database() -> sa.Engine:
-    return sa.create_engine("sqlite://")
+def test_ready_when_database_and_redis_respond(database):
+    connect, connection = database
+    assert asyncio.run(HealthcheckService(settings).check(AsyncMock())) == []
+    connect.assert_awaited_once_with(
+        host=settings.POSTGRESQL_HOST,
+        port=settings.POSTGRESQL_PORT,
+        dbname=settings.POSTGRESQL_DATABASE,
+        user=settings.POSTGRESQL_USERNAME,
+        password=settings.POSTGRESQL_PASSWORD,
+        connect_timeout=3,
+        options="-c statement_timeout=2500",
+        autocommit=True,
+    )
+    connection.execute.assert_awaited_once_with("SELECT 1")
+    connection.close.assert_awaited_once()
 
 
-def _unreachable_database(tmp_path) -> sa.Engine:
-    return sa.create_engine(f"sqlite:///{tmp_path / 'missing-dir' / 'db.sqlite'}")
-
-
-def test_ready_when_database_and_redis_respond():
-    service = HealthcheckService(_reachable_database())
-
-    assert asyncio.run(service.check(FakeRedis())) == []
-
-
-def test_reports_unreachable_database(tmp_path):
-    service = HealthcheckService(_unreachable_database(tmp_path))
-
-    assert asyncio.run(service.check(FakeRedis())) == ["database unavailable"]
-
-
-def test_reports_unreachable_redis():
-    service = HealthcheckService(_reachable_database())
-    redis_client = FakeRedis(error=RedisConnectionError("refused"))
-
-    assert asyncio.run(service.check(redis_client)) == ["redis unavailable"]
-
-
-def test_reports_redis_that_does_not_answer_in_time():
-    service = HealthcheckService(_reachable_database(), timeout_seconds=0.01)
-
-    assert asyncio.run(service.check(FakeRedis(delay_seconds=1))) == ["redis unavailable"]
-
-
-def test_reports_every_unavailable_dependency(tmp_path):
-    service = HealthcheckService(_unreachable_database(tmp_path))
-    redis_client = FakeRedis(error=RedisConnectionError("refused"))
-
-    assert asyncio.run(service.check(redis_client)) == [
+def test_reports_every_unavailable_dependency(database):
+    connect, _ = database
+    connect.side_effect = psycopg.OperationalError("refused")
+    redis_client = AsyncMock()
+    redis_client.ping.side_effect = RedisConnectionError("refused")
+    assert asyncio.run(HealthcheckService(settings).check(redis_client)) == [
         "database unavailable",
         "redis unavailable",
     ]
+
+
+async def _stall(*_args, **_kwargs):
+    await asyncio.Event().wait()
+
+
+def test_reports_redis_that_does_not_answer_in_time(database):
+    redis_client = AsyncMock()
+    redis_client.ping.side_effect = _stall
+    service = HealthcheckService(settings, timeout_seconds=0.05)
+    assert asyncio.run(service.check(redis_client)) == ["redis unavailable"]
+
+
+def test_stalled_connect_times_out_and_can_retry(database):
+    connect, connection = database
+    connect.side_effect = _stall
+    service = HealthcheckService(settings, timeout_seconds=0.05)
+
+    async def check_and_retry():
+        assert await service.check(AsyncMock()) == ["database unavailable"]
+        connection.close.assert_not_awaited()
+        connect.side_effect = None
+        assert await service.check(AsyncMock()) == []
+        connection.close.assert_awaited_once()
+
+    asyncio.run(check_and_retry())
+
+
+def test_stalled_query_times_out_even_when_driver_attempts_cleanup(database):
+    _, connection = database
+
+    async def stall_query(*_args):
+        try:
+            await _stall()
+        except asyncio.CancelledError:
+            # Psycopg can wait for another network response while cancelling.
+            await _stall()
+            raise
+
+    connection.execute.side_effect = stall_query
+    service = HealthcheckService(settings, timeout_seconds=0.05)
+    assert asyncio.run(service.check(AsyncMock())) == ["database unavailable"]
+    connection.close.assert_awaited_once()
+
+
+def test_overlapping_requests_share_probe_even_if_first_caller_disconnects(database):
+    connect, connection = database
+    service = HealthcheckService(settings)
+
+    async def overlap():
+        query_started = asyncio.Event()
+        finish_query = asyncio.Event()
+
+        async def query(*_args):
+            query_started.set()
+            await finish_query.wait()
+
+        connection.execute.side_effect = query
+        first = asyncio.create_task(service.check(AsyncMock()))
+        await query_started.wait()
+        second = asyncio.create_task(service.check(AsyncMock()))
+        await asyncio.sleep(0)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        finish_query.set()
+        assert await second == []
+
+    asyncio.run(overlap())
+    connect.assert_awaited_once()
+    connection.close.assert_awaited_once()

@@ -2,11 +2,14 @@
 
 import asyncio
 import logging
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-import sqlalchemy as sa
+import anyio
+import psycopg
 from redis.exceptions import RedisError
-from sqlalchemy.exc import SQLAlchemyError
+
+if TYPE_CHECKING:
+    from ihub_server.core.environment import Settings
 
 _log = logging.getLogger(__name__)
 
@@ -25,9 +28,10 @@ class HealthcheckService:
     dependency fails the probe instead of stalling it.
     """
 
-    def __init__(self, engine: sa.Engine, timeout_seconds: float = 3.0) -> None:
-        self._engine = engine
+    def __init__(self, settings: "Settings", timeout_seconds: float = 3.0) -> None:
+        self._settings = settings
         self._timeout_seconds = timeout_seconds
+        self._database_probe: asyncio.Task[bool] | None = None
 
     async def check(self, redis_client: PingableRedis) -> list[str]:
         """Return user-safe errors for unavailable dependencies; empty means ready."""
@@ -38,19 +42,41 @@ class HealthcheckService:
             errors.append("redis unavailable")
         return errors
 
+    async def close(self) -> None:
+        """Drain any probe still running after its callers disconnected."""
+        if self._database_probe is not None:
+            await self._database_probe
+
     async def _database_ready(self) -> bool:
+        if self._database_probe is None:
+            self._database_probe = asyncio.create_task(self._probe_database())
+        return await asyncio.shield(self._database_probe)
+
+    async def _probe_database(self) -> bool:
         try:
-            await asyncio.wait_for(
-                asyncio.to_thread(self._select_one), timeout=self._timeout_seconds
-            )
-        except (SQLAlchemyError, TimeoutError):
+            # Keep the deadline active if the driver tries to cancel the query.
+            with anyio.fail_after(self._timeout_seconds):
+                connection = await psycopg.AsyncConnection.connect(
+                    host=self._settings.POSTGRESQL_HOST,
+                    port=self._settings.POSTGRESQL_PORT,
+                    dbname=self._settings.POSTGRESQL_DATABASE,
+                    user=self._settings.POSTGRESQL_USERNAME,
+                    password=self._settings.POSTGRESQL_PASSWORD,
+                    connect_timeout=3,
+                    options="-c statement_timeout=2500",
+                    autocommit=True,
+                )
+                try:
+                    await connection.execute("SELECT 1")
+                finally:
+                    # Closing this unpooled connection needs no database response.
+                    await connection.close()
+        except (psycopg.Error, OSError, TimeoutError):
             _log.warning("Readiness: database check failed", exc_info=True)
             return False
+        finally:
+            self._database_probe = None
         return True
-
-    def _select_one(self) -> None:
-        with self._engine.connect() as connection:
-            connection.execute(sa.text("SELECT 1"))
 
     async def _redis_ready(self, redis_client: PingableRedis) -> bool:
         try:
