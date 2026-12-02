@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import sys
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 from redis.exceptions import RedisError
@@ -20,6 +21,12 @@ class PingableRedis(Protocol):
     async def ping(self) -> bool: ...
 
 
+@dataclass(frozen=True)
+class _DatabaseProbe:
+    task: asyncio.Task[bool]
+    deadline: float
+
+
 class HealthcheckService:
     """Check that PostgreSQL and Redis respond.
 
@@ -34,7 +41,7 @@ class HealthcheckService:
         kwargs.pop("context", None)
         self._database_connect_parameters = json.dumps((args, kwargs)).encode()
         self._timeout_seconds = timeout_seconds
-        self._database_probe: asyncio.Task[bool] | None = None
+        self._database_probe: _DatabaseProbe | None = None
         self._database_process: asyncio.subprocess.Process | None = None
         self._closed = False
 
@@ -50,19 +57,29 @@ class HealthcheckService:
     async def close(self) -> None:
         """Stop accepting probes and reap any active child."""
         self._closed = True
-        if self._database_probe is not None and not self._database_probe.done():
+        probe = self._database_probe
+        if probe is not None and not probe.task.done():
             if self._database_process is not None:
                 self._kill(self._database_process)
-            await asyncio.shield(self._database_probe)
+            await asyncio.shield(probe.task)
 
     async def _database_ready(self) -> bool:
         if self._closed:
             return False
-        if self._database_probe is None or self._database_probe.done():
-            deadline = asyncio.get_running_loop().time() + self._timeout_seconds
-            self._database_probe = asyncio.create_task(self._probe_database(deadline))
-        # A canceled request must leave the shared child available to other callers.
-        return await asyncio.shield(self._database_probe)
+        loop = asyncio.get_running_loop()
+        probe = self._database_probe
+        if probe is None or probe.task.done():
+            deadline = loop.time() + self._timeout_seconds
+            probe = _DatabaseProbe(asyncio.create_task(self._probe_database(deadline)), deadline)
+            self._database_probe = probe
+        if loop.time() >= probe.deadline:
+            return False
+        try:
+            async with asyncio.timeout_at(probe.deadline):
+                # The shared task owns the child through launch and cleanup.
+                return await asyncio.shield(probe.task)
+        except TimeoutError:
+            return False
 
     async def _probe_database(self, deadline: float) -> bool:
         loop = asyncio.get_running_loop()
@@ -82,6 +99,8 @@ class HealthcheckService:
             try:
                 if self._closed:
                     return False
+                if loop.time() >= deadline:
+                    raise TimeoutError
                 async with asyncio.timeout_at(deadline):
                     await process.communicate(self._database_connect_parameters)
                 if self._closed:

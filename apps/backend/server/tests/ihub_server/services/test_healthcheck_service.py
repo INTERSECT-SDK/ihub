@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import create_engine
 
@@ -86,6 +87,22 @@ def redis_client():
     return AsyncMock(ping=AsyncMock(return_value=True))
 
 
+@pytest.fixture
+def paused_launch(children, monkeypatch):
+    launched = asyncio.Event()
+    finish_launch = asyncio.Event()
+    launch = asyncio.create_subprocess_exec
+
+    async def pause_launch(*args, **kwargs):
+        process = await launch(*args, **kwargs)
+        launched.set()
+        await finish_launch.wait()
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", pause_launch)
+    return launched, finish_launch
+
+
 @pytest.mark.parametrize(
     ("redis_result", "errors"),
     [
@@ -156,6 +173,9 @@ def test_deadline_reaps_stalled_child_and_allows_retry(children, redis_client, c
                     )
                     assert await response == ["database unavailable"]
                     assert loop.time() - started < timeout + 0.5
+
+                async with asyncio.timeout(1):
+                    await asyncio.shield(service._database_probe.task)
                     assert len(children) == 1
                     assert children[0].returncode == -signal.SIGKILL
                     assert await reader.read() == b""
@@ -216,19 +236,59 @@ def test_shutdown_reaps_active_child_and_refuses_new_probes(children, redis_clie
     asyncio.run(shutdown())
 
 
-def test_shutdown_reaps_child_when_launch_is_in_progress(children, redis_client, monkeypatch):
+def test_readiness_deadline_during_launch(app, children, paused_launch, redis_client, monkeypatch):
+    async def check_and_retry():
+        launched, finish_launch = paused_launch
+        async with postgres_listener() as (engine, connections):
+            service = HealthcheckService(engine, timeout_seconds=0.1)
+            monkeypatch.setattr(app.state, "healthcheck_service", service, raising=False)
+            monkeypatch.setattr(app.state, "redis", redis_client, raising=False)
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                path = "/api/v1/healthcheck"
+                try:
+                    async with asyncio.timeout(0.6):
+                        first = asyncio.create_task(client.get(path))
+                        await launched.wait()
+                        child = children[0]
+                        communicate = AsyncMock(wraps=child.communicate)
+                        monkeypatch.setattr(child, "communicate", communicate)
+                        response = await first
+                        assert response.status_code == 503
+                        assert response.json() == {"errors": ["database unavailable"]}
+                        response = await client.get(path)
+                        assert response.status_code == 503
+                        assert response.json() == {"errors": ["database unavailable"]}
+                        assert children == [child]
+                        assert child.returncode is None
+
+                    async with asyncio.timeout(1):
+                        finish_launch.set()
+                        await asyncio.shield(service._database_probe.task)
+                        assert child.returncode == -signal.SIGKILL
+                        communicate.assert_not_awaited()
+
+                    # Give the fresh query a normal startup budget for the real subprocess.
+                    monkeypatch.setattr(service, "_timeout_seconds", 3.0)
+                    retry = asyncio.create_task(client.get(path))
+                    _, writer = await receive_probe(connections)
+                    await complete_query(writer)
+                    response = await retry
+                    assert response.status_code == 200
+                    assert response.json() == {"errors": []}
+                    assert len(children) == 2
+                    assert children[1].returncode == 0
+                finally:
+                    finish_launch.set()
+                    await service.close()
+
+    asyncio.run(check_and_retry())
+
+
+def test_shutdown_reaps_child_when_launch_is_in_progress(children, paused_launch, redis_client):
     async def shutdown():
-        launched = asyncio.Event()
-        finish_launch = asyncio.Event()
-        launch = asyncio.create_subprocess_exec
-
-        async def pause_launch(*args, **kwargs):
-            process = await launch(*args, **kwargs)
-            launched.set()
-            await finish_launch.wait()
-            return process
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", pause_launch)
+        launched, finish_launch = paused_launch
         async with postgres_listener() as (engine, _):
             service = HealthcheckService(engine, timeout_seconds=10)
             response = asyncio.create_task(service.check(redis_client))

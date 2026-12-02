@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import SplitResult, urlsplit
 
 MAX_REQUEST_SECONDS = 15
 RETRY_INTERVAL_SECONDS = 2
@@ -29,6 +30,13 @@ class SmokeCheckFailed(RuntimeError):
     """A smoke check could not get the expected response."""
 
 
+def origin(url: SplitResult) -> tuple[str, str | None, int | None]:
+    port = url.port
+    if port is None:
+        port = {"http": 80, "https": 443}.get(url.scheme)
+    return url.scheme, url.hostname, port
+
+
 def check(
     base_url: str,
     path: str,
@@ -37,8 +45,9 @@ def check(
     startup_timeout: float | None = None,
     curl_args: tuple[str, ...] = (),
     output: str = os.devnull,
+    expected_final_path: str | None = None,
 ) -> str:
-    """Check HTTP status and transfer completion, returning the content type."""
+    """Check the completed response and optional final path, returning the content type."""
     deadline = time.monotonic() + (
         MAX_REQUEST_SECONDS if startup_timeout is None else startup_timeout
     )
@@ -58,7 +67,7 @@ def check(
                 "--output",
                 output,
                 "--write-out",
-                "%{http_code}\n%{content_type}",
+                "%{http_code}\n%{content_type}\n%{url_effective}",
                 "--max-time",
                 f"{max_time_ms / 1000:.3f}",
                 *curl_args,
@@ -68,10 +77,21 @@ def check(
             text=True,
             check=False,
         )
-        status, _, content_type = response.stdout.partition("\n")
+        status, _, metadata = response.stdout.partition("\n")
+        content_type, _, effective_url = metadata.partition("\n")
         status = status or "000"
         details = f"HTTP {status}, curl exit {response.returncode}"
         if response.returncode == 0 and status == expected:
+            if expected_final_path is not None:
+                final_url = urlsplit(effective_url)
+                if (
+                    final_url.path.removesuffix("/") != expected_final_path
+                    or origin(final_url) != origin(urlsplit(base_url))
+                ):
+                    raise SmokeCheckFailed(
+                        f"{path}: HTTP {status}, final path {final_url.path or '/'}"
+                        f" (expected {expected_final_path} on the configured origin)"
+                    )
             return content_type
 
         startup_failure = (response.returncode == 0 and status in STARTUP_STATUSES) or (
@@ -162,8 +182,14 @@ def run_checks(base_url: str, startup_timeout: float, directory: Path) -> None:
     )
     check(base_url, "/api/v1/auth/user", curl_args=("--cookie", jar))
 
+    check(
+        base_url,
+        "/hub",
+        startup_timeout=startup_timeout,
+        curl_args=("--location", "--cookie", jar),
+        expected_final_path="/hub/project",
+    )
     for path, curl_args in (
-        ("/hub", ("--location", "--cookie", jar)),
         ("/", ("--location",)),
         ("/docs/", ()),
         ("/ijupyterhub/hub/health", ()),

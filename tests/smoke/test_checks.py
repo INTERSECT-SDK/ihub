@@ -20,6 +20,7 @@ class SmokeRunnerTests(unittest.TestCase):
     def setUp(self):
         self.requests = Counter()
         self.responses = {}
+        self.hub_destination = "/hub/project"
         self.hold_response = Event()
         self.mcp_response = {
             "jsonrpc": "2.0",
@@ -69,11 +70,11 @@ class SmokeRunnerTests(unittest.TestCase):
                     )
                 elif action != 200:
                     self.reply(action)
-                elif self.path in ("/hub", "/hub/", "/api/v1/auth/user"):
+                elif self.path in ("/hub", fixture.hub_destination, "/api/v1/auth/user"):
                     if self.headers.get("Cookie") != "IHUB_SESSION=fixture":
                         self.reply(401)
                     elif self.path == "/hub":
-                        self.reply(307, headers=(("Location", "/hub/"),))
+                        self.reply(307, headers=(("Location", fixture.hub_destination),))
                     else:
                         self.reply(200)
                 else:
@@ -117,8 +118,8 @@ class SmokeRunnerTests(unittest.TestCase):
             | {
                 "BASE_URL": f"http://127.0.0.1:{self.server.server_port}",
                 "READY_TIMEOUT_SECONDS": str(timeout),
-                "NO_PROXY": "127.0.0.1",
-                "no_proxy": "127.0.0.1",
+                "NO_PROXY": "127.0.0.1,localhost",
+                "no_proxy": "127.0.0.1,localhost",
             },
             capture_output=True,
             text=True,
@@ -143,7 +144,34 @@ class SmokeRunnerTests(unittest.TestCase):
         self.assert_passed(self.run_smoke())
         for path in (READINESS, "/hub", "/ijupyterhub/hub/health", MCP):
             self.assertEqual(self.requests[path], 2)
-        self.assertEqual(self.requests["/hub/"], 1)
+        self.assertEqual(self.requests["/hub/project"], 1)
+
+    def test_authenticated_session_redirect_to_hub_login_fails(self):
+        self.hub_destination = "/hub/login?next=%2Fhub%2Fproject"
+        result = self.run_smoke()
+        self.assert_failed(result, "/hub: HTTP 200", "/hub/login")
+        self.assertNotIn("?next=", result.stderr)
+        self.assertEqual(
+            self.requests,
+            Counter(
+                {
+                    READINESS: 1,
+                    f"{READINESS}/live": 1,
+                    "/api/v1/auth/": 1,
+                    "/api/v1/auth/user": 1,
+                    "/hub": 1,
+                    self.hub_destination: 1,
+                }
+            ),
+        )
+
+    def test_hub_project_path_allows_trailing_slash_and_query(self):
+        self.hub_destination = "/hub/project/?tab=recent"
+        self.assert_passed(self.run_smoke())
+
+    def test_hub_project_on_different_origin_fails(self):
+        self.hub_destination = f"http://localhost:{self.server.server_port}/hub/project"
+        self.assert_failed(self.run_smoke(), "/hub: HTTP 200", "final path /hub/project")
 
     def test_persistent_readiness_failure_stops_before_login(self):
         self.responses[READINESS] = [503] * 5
