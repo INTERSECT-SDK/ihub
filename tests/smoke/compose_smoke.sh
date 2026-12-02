@@ -7,13 +7,15 @@
 #   tests/smoke/compose_smoke.sh
 #
 # NETWORK overrides the Compose network (default: ihub_internal_network).
-# NON_ROOT_CONTAINERS lists containers that must not run as root.
+# Set CHECK_MCP_HEALTH=1 to require the MCP /health endpoint.
+# Set NON_ROOT_CONTAINERS to a space-separated list of containers that must
+# have non-zero numeric UIDs (for example, 'ihub-server ihub-mcp').
 set -euo pipefail
 
 SMOKE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NETWORK="${NETWORK:-ihub_internal_network}"
 PYTHON_IMAGE="python:3.12-bookworm"
-NON_ROOT_CONTAINERS="${NON_ROOT_CONTAINERS:-ihub-server ihub-mcp}"
+NON_ROOT_CONTAINERS="${NON_ROOT_CONTAINERS:-}"
 failures=0
 
 # Kubernetes runAsNonRoot accepts only a numeric, non-zero image user.
@@ -32,6 +34,7 @@ docker run --rm \
   --volume "$SMOKE_DIR/checks.py:/checks.py:ro" \
   --env BASE_URL \
   --env READY_TIMEOUT_SECONDS \
+  --env CHECK_MCP_HEALTH \
   "$PYTHON_IMAGE" python /checks.py || failures=$((failures + 1))
 
 exit $((failures > 0))

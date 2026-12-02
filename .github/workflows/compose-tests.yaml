@@ -38,6 +38,9 @@ jobs:
         run: $COMPOSE up --detach --wait --wait-timeout 600
 
       - name: Smoke checks
+        env:
+          CHECK_MCP_HEALTH: "1"
+          NON_ROOT_CONTAINERS: "ihub-server ihub-mcp"
         run: tests/smoke/compose_smoke.sh
 
       - name: Show logs on failure

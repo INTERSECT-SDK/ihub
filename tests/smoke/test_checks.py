@@ -14,6 +14,7 @@ from threading import Event, Thread
 RUNNER = Path(__file__).with_name("checks.py")
 READINESS = "/api/v1/healthcheck"
 MCP = "/ihub_mcp/mcp"
+MCP_HEALTH = "/ihub_mcp/health"
 
 
 class SmokeRunnerTests(unittest.TestCase):
@@ -52,7 +53,8 @@ class SmokeRunnerTests(unittest.TestCase):
             def do_GET(self):
                 fixture.requests[self.path] += 1
                 actions = fixture.responses.get(self.path, [])
-                action = actions.pop(0) if actions else 200
+                default_status = 404 if self.path == MCP_HEALTH else 200
+                action = actions.pop(0) if actions else default_status
                 if action == "truncated":
                     self.reply(200, b"short", length=20)
                 elif action == "hanging":
@@ -111,16 +113,19 @@ class SmokeRunnerTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.addCleanup(self.hold_response.set)
 
-    def run_smoke(self, timeout=3):
+    def run_smoke(self, timeout=3, *, check_mcp_health=False):
+        env = os.environ | {
+            "BASE_URL": f"http://127.0.0.1:{self.server.server_port}",
+            "READY_TIMEOUT_SECONDS": str(timeout),
+            "NO_PROXY": "127.0.0.1,localhost",
+            "no_proxy": "127.0.0.1,localhost",
+        }
+        env.pop("CHECK_MCP_HEALTH", None)
+        if check_mcp_health:
+            env["CHECK_MCP_HEALTH"] = "1"
         return subprocess.run(
             [sys.executable, str(RUNNER)],
-            env=os.environ
-            | {
-                "BASE_URL": f"http://127.0.0.1:{self.server.server_port}",
-                "READY_TIMEOUT_SECONDS": str(timeout),
-                "NO_PROXY": "127.0.0.1,localhost",
-                "no_proxy": "127.0.0.1,localhost",
-            },
+            env=env,
             capture_output=True,
             text=True,
             timeout=20,
@@ -140,14 +145,14 @@ class SmokeRunnerTests(unittest.TestCase):
         self.responses[READINESS] = [503]
         self.responses["/hub"] = [502]
         self.responses["/ijupyterhub/hub/health"] = [504]
-        self.responses["/ihub_mcp/health"] = [502]
+        self.responses[MCP_HEALTH] = [502, 200]
         self.responses[MCP] = [503]
-        self.assert_passed(self.run_smoke())
+        self.assert_passed(self.run_smoke(check_mcp_health=True))
         for path in (
             READINESS,
             "/hub",
             "/ijupyterhub/hub/health",
-            "/ihub_mcp/health",
+            MCP_HEALTH,
             MCP,
         ):
             self.assertEqual(self.requests[path], 2)
@@ -208,9 +213,14 @@ class SmokeRunnerTests(unittest.TestCase):
         self.assertNotIn("deadline exceeded", result.stderr)
         self.assertEqual(self.requests["/docs/"], 1)
 
-    def test_valid_json_mcp_result(self):
+    def test_default_run_initializes_mcp_without_requesting_missing_health_route(self):
         self.assert_passed(self.run_smoke())
         self.assertEqual(self.requests[MCP], 1)
+        self.assertEqual(self.requests[MCP_HEALTH], 0)
+
+    def test_opted_in_run_fails_when_mcp_health_route_is_missing(self):
+        self.assert_failed(self.run_smoke(check_mcp_health=True), MCP_HEALTH, "HTTP 404")
+        self.assertEqual(self.requests[MCP_HEALTH], 1)
 
     def test_valid_sse_mcp_result(self):
         self.mcp_media_type = "text/event-stream; charset=utf-8"
@@ -227,8 +237,16 @@ class SmokeRunnerTests(unittest.TestCase):
             "id": 1,
             "error": {"code": -32603, "message": "Internal error"},
         }
-        self.assert_failed(self.run_smoke(), MCP, "HTTP 200", "JSON-RPC error")
-        self.assertEqual(self.requests[MCP], 1)
+        self.responses[MCP_HEALTH] = [200]
+        for check_mcp_health in (False, True):
+            with self.subTest(check_mcp_health=check_mcp_health):
+                self.assert_failed(
+                    self.run_smoke(check_mcp_health=check_mcp_health),
+                    MCP,
+                    "HTTP 200",
+                    "JSON-RPC error",
+                )
+        self.assertEqual(self.requests[MCP], 2)
 
     def test_malformed_mcp_result_fails(self):
         cases = (
