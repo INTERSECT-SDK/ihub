@@ -16,8 +16,8 @@ from ihub_server.services.services import ServiceService
 from ihub_server.utils.lifecycle_message import (
     LifecycleMessageIdentity,
     ParsedBrokerMessage,
-    extract_lifecycle_identity,
-    parse_broker_message,
+    extract_lifecycle_identities,
+    parse_broker_messages,
 )
 
 _log = logging.getLogger("ihub-server")
@@ -57,11 +57,10 @@ class LifecycleMessageService:
         message_headers: LifecycleMessageHeaders,
         message_payload: dict[str, Any],
         broker_id: int,
-    ):
-        parsed_message = parse_broker_message(message_headers, message_payload, broker_id)
-        if parsed_message is None:
-            return None
-        return self.create_from_parsed(parsed_message)
+    ) -> list[LifecycleMessage]:
+        """Persist one lifecycle row per capability in the advertisement."""
+        parsed_messages = parse_broker_messages(message_headers, message_payload, broker_id)
+        return [self.create_from_parsed(parsed_message) for parsed_message in parsed_messages]
 
 
 class LifecycleIngestService:
@@ -74,14 +73,14 @@ class LifecycleIngestService:
         message_payload: dict[str, Any],
         broker_id: int,
     ) -> None:
-        identity = extract_lifecycle_identity(message_headers, message_payload, broker_id)
+        identities = extract_lifecycle_identities(message_headers, message_payload, broker_id)
         try:
-            parsed_message = parse_broker_message(message_headers, message_payload, broker_id)
+            parsed_messages = parse_broker_messages(message_headers, message_payload, broker_id)
         except Exception:
-            self._record_ingest_error(identity, LIFECYCLE_PARSING_ERROR)
+            self._record_ingest_errors(identities, LIFECYCLE_PARSING_ERROR)
             raise
 
-        if parsed_message is None:
+        if not parsed_messages:
             return
 
         try:
@@ -99,31 +98,38 @@ class LifecycleIngestService:
                 service_service = ServiceService(session)
                 capability_service = CapabilityService(session)
 
-                lifecycle_service.create_from_parsed(parsed_message, commit=False)
+                # Every parsed message shares the advertising service's hierarchy.
                 service = service_service.upsert_from_lifecycle(
-                    parsed_message,
+                    parsed_messages[0],
                     broker_id,
                     commit=False,
                 )
-                if service and service.id:
-                    capability_service.upsert_from_lifecycle(
-                        parsed_message,
-                        service,
-                        commit=False,
-                    )
+                for parsed_message in parsed_messages:
+                    lifecycle_service.create_from_parsed(parsed_message, commit=False)
+                    if service and service.id:
+                        capability_service.upsert_from_lifecycle(
+                            parsed_message,
+                            service,
+                            commit=False,
+                        )
                 session.commit()
         except Exception:
-            self._record_ingest_error(identity, LIFECYCLE_PERSISTENCE_ERROR)
+            self._record_ingest_errors(identities, LIFECYCLE_PERSISTENCE_ERROR)
             raise
+
+    def _record_ingest_errors(
+        self,
+        identities: list[LifecycleMessageIdentity],
+        error_message: str,
+    ) -> None:
+        for identity in identities:
+            self._record_ingest_error(identity, error_message)
 
     def _record_ingest_error(
         self,
-        identity: LifecycleMessageIdentity | None,
+        identity: LifecycleMessageIdentity,
         error_message: str,
     ) -> None:
-        if identity is None:
-            return
-
         try:
             with self._session_factory() as session:
                 lifecycle_repository.record_ingest_error(
