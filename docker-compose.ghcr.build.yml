@@ -50,3 +50,16 @@ services:
       dockerfile: Dockerfile
       target: runtime
       args: *build-args
+    # The /health route requires a current build. Older releases lack it.
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import httpx; httpx.get('http://localhost:8100/health', timeout=5).raise_for_status()",
+        ]
+      interval: 10s
+      retries: 10
+      start_period: 10s
+      timeout: 10s
