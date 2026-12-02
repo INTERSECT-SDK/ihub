@@ -12,7 +12,7 @@ set -euo pipefail
 
 SMOKE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NETWORK="${NETWORK:-ihub_internal_network}"
-CURL_IMAGE="curlimages/curl:8.11.1"
+PYTHON_IMAGE="python:3.12-bookworm"
 NON_ROOT_CONTAINERS="${NON_ROOT_CONTAINERS:-ihub-server ihub-mcp}"
 failures=0
 
@@ -32,7 +32,6 @@ docker run --rm \
   --volume "$SMOKE_DIR/checks.py:/checks.py:ro" \
   --env BASE_URL \
   --env READY_TIMEOUT_SECONDS \
-  --entrypoint sh \
-  "$CURL_IMAGE" /checks.sh || failures=$((failures + 1))
+  "$PYTHON_IMAGE" python /checks.py || failures=$((failures + 1))
 
 exit $((failures > 0))

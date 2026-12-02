@@ -193,6 +193,7 @@ def run_checks(base_url: str, startup_timeout: float, directory: Path) -> None:
         ("/", ("--location",)),
         ("/docs/", ()),
         ("/ijupyterhub/hub/health", ()),
+        ("/ihub_mcp/health", ()),
     ):
         check(base_url, path, startup_timeout=startup_timeout, curl_args=curl_args)
 

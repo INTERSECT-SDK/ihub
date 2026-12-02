@@ -140,9 +140,16 @@ class SmokeRunnerTests(unittest.TestCase):
         self.responses[READINESS] = [503]
         self.responses["/hub"] = [502]
         self.responses["/ijupyterhub/hub/health"] = [504]
+        self.responses["/ihub_mcp/health"] = [502]
         self.responses[MCP] = [503]
         self.assert_passed(self.run_smoke())
-        for path in (READINESS, "/hub", "/ijupyterhub/hub/health", MCP):
+        for path in (
+            READINESS,
+            "/hub",
+            "/ijupyterhub/hub/health",
+            "/ihub_mcp/health",
+            MCP,
+        ):
             self.assertEqual(self.requests[path], 2)
         self.assertEqual(self.requests["/hub/project"], 1)
 
