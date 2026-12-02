@@ -8,9 +8,10 @@ from typing import Annotated, Any
 from fastapi import Depends, Request
 from sqlmodel import Session, create_engine
 
+from .core.database_pool import ReadinessQueuePool
 from .core.environment import settings
 
-engine = create_engine(settings.postgres_url, pool_size=20)
+engine = create_engine(settings.postgres_url, pool_size=20, poolclass=ReadinessQueuePool)
 
 
 def create_session() -> Session:

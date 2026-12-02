@@ -2,11 +2,14 @@
 
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 PUBLIC_URLS = {
@@ -119,13 +122,15 @@ class ComposePublicURLTests(unittest.TestCase):
             server_env = services["server"]["environment"]
             self.assertEqual(server_env["JH_ADMIN_TOKEN"], token)
             for name, endpoint in KEYCLOAK_ENDPOINTS.items():
-                if compose == "docker-compose.dev-full.yml":
-                    value = f"{INTERNAL_KEYCLOAK_URL}/{endpoint}"
-                elif compose == "docker-compose.ghcr.yml" and not expected[name]:
+                if compose == "docker-compose.dev-full.yml" or (
+                    compose == "docker-compose.ghcr.yml" and not expected[name]
+                ):
                     value = f"{INTERNAL_KEYCLOAK_URL}/{endpoint}"
                 else:
                     value = expected[name]
                 self.assertEqual(server_env[name], value)
+                if compose == "docker-compose.ghcr.yml":
+                    self.assertEqual(server_env[name.lower()], value)
 
     def test_legacy_and_canonical_settings(self) -> None:
         names = tuple(KEYCLOAK_ENDPOINTS) + ("JUPYTER_HUB_ADMIN_TOKEN",)
@@ -281,6 +286,46 @@ class ComposePublicURLTests(unittest.TestCase):
                         ],
                         "http://localhost:8080/ijupyterhub",
                     )
+
+    def test_published_healthcheck_only_falls_back_on_404(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        services = self.resolve(Path(directory.name), {"IHUB_VERSION": "0.118.2"})
+        probe = Path(directory.name) / "probe.py"
+        probe.write_text(services["server"]["healthcheck"]["test"][-1])
+
+        for statuses, healthy in (
+            ((200,), True),
+            ((404, 200), True),
+            ((404, 503), False),
+            ((503,), False),
+            ((None,), False),
+        ):
+            with self.subTest(statuses=statuses):
+                responses = []
+                for code in statuses:
+                    if code is None:
+                        responses.append(ConnectionError("probe connection failed"))
+                        continue
+                    response = Mock(status_code=code)
+                    if code >= 400:
+                        response.raise_for_status.side_effect = RuntimeError(code)
+                    responses.append(response)
+                httpx = Mock()
+                httpx.get.side_effect = responses
+                outcome = (
+                    nullcontext()
+                    if healthy
+                    else self.assertRaises((ConnectionError, RuntimeError))
+                )
+                with patch.dict("sys.modules", {"httpx": httpx}), outcome:
+                    runpy.run_path(str(probe))
+                expected = ["http://localhost:8000/api/v1/healthcheck/live"]
+                if statuses[0] == 404:
+                    expected.append("http://localhost:8000/openapi.json")
+                self.assertEqual(
+                    [call.args[0] for call in httpx.get.call_args_list], expected
+                )
 
 
 if __name__ == "__main__":

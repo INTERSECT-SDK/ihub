@@ -68,24 +68,6 @@ class DummyRedis:
         return None
 
 
-class DummyIntersectClient:
-    def __init__(self, connected: bool = True) -> None:
-        self._connected = connected
-
-    def is_connected(self) -> bool:
-        return self._connected
-
-
-@pytest.fixture
-def connected_intersect_client():
-    return DummyIntersectClient(connected=True)
-
-
-@pytest.fixture
-def disconnected_intersect_client():
-    return DummyIntersectClient(connected=False)
-
-
 @pytest.fixture
 def app(monkeypatch):
     from ihub_server import main as main_module
@@ -107,7 +89,6 @@ def app(monkeypatch):
     monkeypatch.setattr(main_module, "run_migrations", lambda: None)
     monkeypatch.setattr(main_module, "CampaignEventManager", DummyCampaignEventManager)
 
-    main_module.app.state.intersect_client = DummyIntersectClient(connected=True)
     return main_module.app
 
 

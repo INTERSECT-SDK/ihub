@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from starlette.requests import HTTPConnection
 
 from ihub_server.db import SessionDep, UserDep, create_session, validate_user_session
@@ -187,9 +187,10 @@ def get_jupyterhub_service() -> JupyterHubService:
     return JupyterHubService()
 
 
-def get_healthcheck_service() -> HealthcheckService:
-    """Create a healthcheck service."""
-    return HealthcheckService()
+async def get_healthcheck_service(request: Request) -> HealthcheckService:
+    """Return the readiness service shared by requests in this worker."""
+    service: HealthcheckService = request.app.state.healthcheck_service
+    return service
 
 
 def get_orchestrator_service() -> OrchestratorService:
