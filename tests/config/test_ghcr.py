@@ -57,20 +57,23 @@ class ComposePublicURLTests(unittest.TestCase):
         *,
         example: bool = False,
         compose: str = "docker-compose.ghcr.yml",
+        overlay: str | None = None,
         env_text: str | None = None,
     ) -> dict:
         env_file = directory / ".env"
         if env_text is None:
             env_text = (ROOT / ".env.example").read_text() if example else ""
         env_file.write_text(env_text)
+        compose_files = ["-f", str(ROOT / compose)]
+        if overlay is not None:
+            compose_files.extend(["-f", str(ROOT / overlay)])
         result = subprocess.run(
             [
                 "docker",
                 "compose",
                 "--env-file",
                 str(env_file),
-                "-f",
-                str(ROOT / compose),
+                *compose_files,
                 "config",
                 "--format",
                 "json",
@@ -83,6 +86,48 @@ class ComposePublicURLTests(unittest.TestCase):
             check=True,
         )
         return json.loads(result.stdout)["services"]
+
+    def test_mcp_healthcheck_requires_local_build_overlay(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            published = self.resolve(Path(directory), {"IHUB_VERSION": "0.118.2"})
+            local = self.resolve(
+                Path(directory),
+                {"IHUB_VERSION": "local"},
+                overlay="docker-compose.ghcr.build.yml",
+            )
+
+        self.assertEqual(
+            published["mcp"]["image"], "ghcr.io/intersect-sdk/ihub-mcp:0.118.2"
+        )
+        self.assertNotIn("healthcheck", published["mcp"])
+        self.assertIn(
+            "http://localhost:8100/health", local["mcp"]["healthcheck"]["test"][-1]
+        )
+
+    def test_mcp_healthchecks_ignore_proxy_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            tls = {
+                "NGINX_SERVER_NAME": "ihub.example.test",
+                "TLS_CERT_FILE": str(directory / "cert.pem"),
+                "TLS_KEY_FILE": str(directory / "private.key"),
+            }
+            for compose, overlay, variables in (
+                ("tests/integration/compose.yaml", None, {}),
+                ("docker-compose.prod.yml", None, tls),
+                ("docker-compose.dev-full.yml", None, {}),
+                (
+                    "docker-compose.ghcr.yml",
+                    "docker-compose.ghcr.build.yml",
+                    {"IHUB_VERSION": "local"},
+                ),
+            ):
+                with self.subTest(compose=compose, overlay=overlay):
+                    services = self.resolve(
+                        directory, variables, compose=compose, overlay=overlay
+                    )
+                    probe = services["mcp"]["healthcheck"]["test"][-1]
+                    self.assertIn("trust_env=False", probe)
 
     def assert_public_urls(self, services: dict, port: int) -> None:
         self.assertEqual(services["nginx"]["ports"][0]["published"], str(port))

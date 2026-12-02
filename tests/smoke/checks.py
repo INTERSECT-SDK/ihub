@@ -170,7 +170,9 @@ def validate_mcp_response(body: Path, content_type: str) -> None:
         raise SmokeCheckFailed(f"{MCP_PATH}: HTTP 200, {exc}") from exc
 
 
-def run_checks(base_url: str, startup_timeout: float, directory: Path) -> None:
+def run_checks(
+    base_url: str, startup_timeout: float, directory: Path, *, check_mcp_health: bool
+) -> None:
     jar = str(directory / "cookies")
     check(base_url, "/api/v1/healthcheck", startup_timeout=startup_timeout)
     check(base_url, "/api/v1/healthcheck/live")
@@ -195,6 +197,9 @@ def run_checks(base_url: str, startup_timeout: float, directory: Path) -> None:
         ("/ijupyterhub/hub/health", ()),
     ):
         check(base_url, path, startup_timeout=startup_timeout, curl_args=curl_args)
+
+    if check_mcp_health:
+        check(base_url, "/ihub_mcp/health", startup_timeout=startup_timeout)
 
     body = directory / "mcp-response"
     content_type = check(
@@ -223,7 +228,12 @@ def main() -> int:
         if not math.isfinite(startup_timeout) or startup_timeout <= 0:
             raise ValueError("READY_TIMEOUT_SECONDS must be a positive number")
         with tempfile.TemporaryDirectory() as directory:
-            run_checks(base_url, startup_timeout, Path(directory))
+            run_checks(
+                base_url,
+                startup_timeout,
+                Path(directory),
+                check_mcp_health=os.environ.get("CHECK_MCP_HEALTH") == "1",
+            )
     except (OSError, SmokeCheckFailed, ValueError) as exc:
         print(f"FAIL  {exc}", file=sys.stderr)
         return 1

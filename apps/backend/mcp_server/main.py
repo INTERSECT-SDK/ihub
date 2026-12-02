@@ -5,6 +5,8 @@ MCP Server for iHub AI agents.
 import logging
 import os
 
+from fastapi import Request
+from fastapi.responses import JSONResponse
 from fastmcp import FastMCP
 
 from tool_registry import register_enabled_tools
@@ -29,6 +31,12 @@ ENABLED_TOOLS = {
 
 def create_mcp_server(enabled_tools: dict[str, bool] | None = None) -> FastMCP:
     mcp = FastMCP('ihub-mcp-server')
+
+    @mcp.custom_route('/health', methods=['GET'], include_in_schema=False)
+    async def health(_request: Request) -> JSONResponse:
+        """Liveness and readiness probe; needs no MCP session or dependencies."""
+        return JSONResponse({'status': 'ok'})
+
     register_enabled_tools(mcp, ENABLED_TOOLS if enabled_tools is None else enabled_tools)
     return mcp
 
