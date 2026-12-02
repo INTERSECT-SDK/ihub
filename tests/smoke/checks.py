@@ -1,0 +1,197 @@
+"""Check a running iHub Compose stack through Nginx."""
+
+import json
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+MAX_REQUEST_SECONDS = 15
+RETRY_INTERVAL_SECONDS = 2
+STARTUP_STATUSES = {"502", "503", "504"}
+MCP_PATH = "/ihub_mcp/mcp"
+MCP_REQUEST = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "compose-smoke", "version": "0"},
+    },
+}
+
+
+class SmokeCheckFailed(RuntimeError):
+    """A smoke check could not get the expected response."""
+
+
+def check(
+    base_url: str,
+    path: str,
+    expected: str = "200",
+    *,
+    startup_timeout: float | None = None,
+    curl_args: tuple[str, ...] = (),
+    output: str = os.devnull,
+) -> str:
+    """Check HTTP status and transfer completion, returning the content type."""
+    deadline = time.monotonic() + (
+        MAX_REQUEST_SECONDS if startup_timeout is None else startup_timeout
+    )
+    retry = ""
+    while True:
+        remaining = deadline - time.monotonic()
+        # curl accepts millisecond precision. A zero value disables its timeout.
+        max_time_ms = int(min(MAX_REQUEST_SECONDS, remaining) * 1000)
+        if max_time_ms <= 0:
+            raise SmokeCheckFailed(f"{path}: deadline exceeded{retry}")
+
+        response = subprocess.run(
+            [
+                "curl",
+                "--silent",
+                "--show-error",
+                "--output",
+                output,
+                "--write-out",
+                "%{http_code}\n%{content_type}",
+                "--max-time",
+                f"{max_time_ms / 1000:.3f}",
+                *curl_args,
+                f"{base_url}{path}",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        status, _, content_type = response.stdout.partition("\n")
+        status = status or "000"
+        details = f"HTTP {status}, curl exit {response.returncode}"
+        if response.returncode == 0 and status == expected:
+            return content_type
+
+        startup_failure = (response.returncode == 0 and status in STARTUP_STATUSES) or (
+            response.returncode in (7, 28) and status == "000"
+        )
+        if startup_timeout is None or not startup_failure:
+            error = response.stderr.strip()
+            if error:
+                details = f"{details}, {error}"
+            raise SmokeCheckFailed(f"{path}: expected HTTP {expected}, got {details}")
+
+        retry = f" (last attempt: {details})"
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(RETRY_INTERVAL_SECONDS, remaining))
+
+
+def sse_payloads(body: str) -> list[str]:
+    """Join data lines in each complete SSE event, ignoring keepalives."""
+    payloads: list[str] = []
+    data: list[str] = []
+    lines = body.replace("\r\n", "\n").replace("\r", "\n")
+    for line in lines.removesuffix("\n").split("\n"):
+        if not line:
+            payload = "\n".join(data)
+            if payload:
+                payloads.append(payload)
+            data.clear()
+        else:
+            field, _, value = line.partition(":")
+            if field == "data":
+                data.append(value.removeprefix(" "))
+    if data:
+        raise ValueError("incomplete SSE event")
+    return payloads
+
+
+def reject_json_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant {value}")
+
+
+def validate_mcp_response(body: Path, content_type: str) -> None:
+    try:
+        media_type = content_type.partition(";")[0].strip().lower()
+        if media_type == "application/json":
+            payloads = [body.read_text(encoding="utf-8-sig")]
+        elif media_type == "text/event-stream":
+            payloads = sse_payloads(body.read_bytes().decode("utf-8-sig"))
+        else:
+            raise ValueError(f"unexpected content type {content_type!r}")
+        if len(payloads) != 1:
+            raise ValueError("expected one JSON-RPC initialize response")
+        response = json.loads(payloads[0], parse_constant=reject_json_constant)
+        if not isinstance(response, dict) or response.get("jsonrpc") != "2.0":
+            raise ValueError("expected a JSON-RPC 2.0 response")
+        if "error" in response:
+            raise ValueError("server returned a JSON-RPC error")
+        response_id = response.get("id")
+        if type(response_id) is not int or response_id != MCP_REQUEST["id"]:
+            raise ValueError("response ID does not match initialize request")
+        if not isinstance(response.get("result"), dict):
+            raise ValueError("missing JSON-RPC result object")
+    except ValueError as exc:
+        raise SmokeCheckFailed(f"{MCP_PATH}: HTTP 200, {exc}") from exc
+
+
+def run_checks(base_url: str, startup_timeout: float, directory: Path) -> None:
+    jar = str(directory / "cookies")
+    check(base_url, "/api/v1/healthcheck", startup_timeout=startup_timeout)
+    check(base_url, "/api/v1/healthcheck/live")
+    check(
+        base_url,
+        "/api/v1/auth/",
+        "303",
+        curl_args=("--cookie-jar", jar, "--cookie", jar),
+    )
+    check(base_url, "/api/v1/auth/user", curl_args=("--cookie", jar))
+
+    for path, curl_args in (
+        ("/hub", ("--location", "--cookie", jar)),
+        ("/", ("--location",)),
+        ("/docs/", ()),
+        ("/ijupyterhub/hub/health", ()),
+    ):
+        check(base_url, path, startup_timeout=startup_timeout, curl_args=curl_args)
+
+    body = directory / "mcp-response"
+    content_type = check(
+        base_url,
+        MCP_PATH,
+        startup_timeout=startup_timeout,
+        curl_args=(
+            "--request",
+            "POST",
+            "--header",
+            "Content-Type: application/json",
+            "--header",
+            "Accept: application/json, text/event-stream",
+            "--data",
+            json.dumps(MCP_REQUEST),
+        ),
+        output=str(body),
+    )
+    validate_mcp_response(body, content_type)
+
+
+def main() -> int:
+    base_url = os.environ.get("BASE_URL") or "http://nginx:8080"
+    try:
+        startup_timeout = float(os.environ.get("READY_TIMEOUT_SECONDS") or "60")
+        if not math.isfinite(startup_timeout) or startup_timeout <= 0:
+            raise ValueError("READY_TIMEOUT_SECONDS must be a positive number")
+        with tempfile.TemporaryDirectory() as directory:
+            run_checks(base_url, startup_timeout, Path(directory))
+    except (OSError, SmokeCheckFailed, ValueError) as exc:
+        print(f"FAIL  {exc}", file=sys.stderr)
+        return 1
+    print("all smoke checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

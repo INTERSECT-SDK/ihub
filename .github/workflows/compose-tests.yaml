@@ -28,6 +28,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Test smoke runner against local HTTP fixtures
+        run: python3 -m unittest discover -s tests/smoke -v
+
       - name: Build iHub images from this commit
         run: $COMPOSE build
 
