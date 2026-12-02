@@ -132,8 +132,20 @@ def validate_mcp_response(body: Path, content_type: str) -> None:
         response_id = response.get("id")
         if type(response_id) is not int or response_id != MCP_REQUEST["id"]:
             raise ValueError("response ID does not match initialize request")
-        if not isinstance(response.get("result"), dict):
+        result = response.get("result")
+        if not isinstance(result, dict):
             raise ValueError("missing JSON-RPC result object")
+        version = MCP_REQUEST["params"]["protocolVersion"]
+        if result.get("protocolVersion") != version:
+            raise ValueError(f"result.protocolVersion must match {version}")
+        if not isinstance(result.get("capabilities"), dict):
+            raise ValueError("result.capabilities must be an object")
+        server_info = result.get("serverInfo")
+        if not isinstance(server_info, dict):
+            raise ValueError("result.serverInfo must be an object")
+        for field in ("name", "version"):
+            if not isinstance(server_info.get(field), str):
+                raise ValueError(f"result.serverInfo.{field} must be a string")
     except ValueError as exc:
         raise SmokeCheckFailed(f"{MCP_PATH}: HTTP 200, {exc}") from exc
 

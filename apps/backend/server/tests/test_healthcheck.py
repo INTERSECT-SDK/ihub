@@ -35,13 +35,14 @@ def test_healthcheck_ready(client, app, healthcheck_with):
     assert stub.checked_redis is app.state.redis
 
 
-def test_healthcheck_not_ready(client, healthcheck_with):
-    healthcheck_with(["database unavailable"])
+@pytest.mark.parametrize("error", ["database unavailable", "redis unavailable"])
+def test_healthcheck_not_ready(client, healthcheck_with, error):
+    healthcheck_with([error])
 
     response = client.get("/api/v1/healthcheck")
 
     assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
-    assert response.json() == {"errors": ["database unavailable"]}
+    assert response.json() == {"errors": [error]}
 
 
 def test_healthcheck_live_ok_when_dependencies_ready(client, healthcheck_with):

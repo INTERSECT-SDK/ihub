@@ -24,7 +24,11 @@ class SmokeRunnerTests(unittest.TestCase):
         self.mcp_response = {
             "jsonrpc": "2.0",
             "id": 1,
-            "result": {"protocolVersion": "2025-06-18"},
+            "result": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "serverInfo": {"name": "fixture", "version": "1"},
+            },
         }
         self.mcp_media_type = "application/json"
         self.mcp_body = None
@@ -90,6 +94,8 @@ class SmokeRunnerTests(unittest.TestCase):
                 body = fixture.mcp_body
                 if body is None:
                     body = json.dumps(fixture.mcp_response).encode()
+                    if fixture.mcp_media_type == "text/event-stream":
+                        body = b"data: " + body + b"\n\n"
                 self.reply(
                     200, body, headers=(("Content-Type", fixture.mcp_media_type),)
                 )
@@ -199,3 +205,21 @@ class SmokeRunnerTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.mcp_body = body
                 self.assert_failed(self.run_smoke(), MCP, "HTTP 200", message)
+
+    def test_invalid_initialize_fields_fail_for_json_and_sse(self):
+        valid = self.mcp_response["result"]
+        cases = (
+            ({}, "protocolVersion"),
+            (valid | {"protocolVersion": 1}, "protocolVersion"),
+            (valid | {"protocolVersion": "2024-11-05"}, "protocolVersion"),
+            (valid | {"capabilities": []}, "capabilities"),
+            (valid | {"serverInfo": []}, "serverInfo"),
+            (valid | {"serverInfo": {"version": "1"}}, "serverInfo.name"),
+            (valid | {"serverInfo": {"name": "fixture", "version": 1}}, "serverInfo.version"),
+        )
+        for media_type in ("application/json", "text/event-stream"):
+            self.mcp_media_type = media_type
+            for result, field in cases:
+                with self.subTest(media_type=media_type, result=result):
+                    self.mcp_response["result"] = result
+                    self.assert_failed(self.run_smoke(), MCP, "HTTP 200", f"result.{field}")
