@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Protocol
 import anyio
 import psycopg
 from redis.exceptions import RedisError
+from sqlalchemy.engine import make_url
 
 if TYPE_CHECKING:
     from ihub_server.core.environment import Settings
@@ -54,18 +55,15 @@ class HealthcheckService:
 
     async def _probe_database(self) -> bool:
         try:
+            url = make_url(self._settings.postgres_url)
+            args, kwargs = url.get_dialect()().create_connect_args(url)
+            kwargs.setdefault("connect_timeout", 3)
+            options = kwargs.get("options", "")
+            kwargs["options"] = f"{options} -c statement_timeout=2500".strip()
+            kwargs["autocommit"] = True
             # Keep the deadline active if the driver tries to cancel the query.
             with anyio.fail_after(self._timeout_seconds):
-                connection = await psycopg.AsyncConnection.connect(
-                    host=self._settings.POSTGRESQL_HOST,
-                    port=self._settings.POSTGRESQL_PORT,
-                    dbname=self._settings.POSTGRESQL_DATABASE,
-                    user=self._settings.POSTGRESQL_USERNAME,
-                    password=self._settings.POSTGRESQL_PASSWORD,
-                    connect_timeout=3,
-                    options="-c statement_timeout=2500",
-                    autocommit=True,
-                )
+                connection = await psycopg.AsyncConnection.connect(*args, **kwargs)
                 try:
                     await connection.execute("SELECT 1")
                 finally:

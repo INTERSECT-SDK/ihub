@@ -34,6 +34,26 @@ def test_ready_when_database_and_redis_respond(database):
     connection.close.assert_awaited_once()
 
 
+def test_database_probe_unwraps_bracketed_ipv6_host(database):
+    connect, _ = database
+    ipv6_settings = settings.model_copy(update={"POSTGRESQL_HOST": "[::1]"})
+
+    assert asyncio.run(HealthcheckService(ipv6_settings).check(AsyncMock())) == []
+    assert connect.await_args.kwargs["host"] == "::1"
+
+
+def test_database_probe_preserves_url_connection_options(database, monkeypatch):
+    connect, _ = database
+    url = f"{settings.postgres_url}?sslmode=require&options=-c%20search_path%3Dpublic"
+    monkeypatch.setattr(type(settings), "postgres_url", property(lambda _: url))
+
+    assert asyncio.run(HealthcheckService(settings).check(AsyncMock())) == []
+    assert connect.await_args.kwargs["sslmode"] == "require"
+    assert connect.await_args.kwargs["options"] == (
+        "-c search_path=public -c statement_timeout=2500"
+    )
+
+
 def test_reports_every_unavailable_dependency(database):
     connect, _ = database
     connect.side_effect = psycopg.OperationalError("refused")
