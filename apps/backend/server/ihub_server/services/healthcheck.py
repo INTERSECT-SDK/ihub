@@ -1,12 +1,12 @@
 """Readiness checks for the dependencies every request path needs."""
 
 import asyncio
+import json
 import logging
-import time
+import sys
 from typing import TYPE_CHECKING, Protocol
 
 from redis.exceptions import RedisError
-from sqlalchemy.exc import SQLAlchemyError
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Engine
@@ -29,10 +29,14 @@ class HealthcheckService:
     """
 
     def __init__(self, engine: "Engine", timeout_seconds: float = 3.0) -> None:
-        self._engine = engine
+        args, kwargs = engine.dialect.create_connect_args(engine.url)
+        # The dialect's Python adapters are only needed by the application engine.
+        kwargs.pop("context", None)
+        self._database_connect_parameters = json.dumps((args, kwargs)).encode()
         self._timeout_seconds = timeout_seconds
-        self._database_probe: asyncio.Future[bool] | None = None
-        self._database_deadline = 0.0
+        self._database_probe: asyncio.Task[bool] | None = None
+        self._database_process: asyncio.subprocess.Process | None = None
+        self._closed = False
 
     async def check(self, redis_client: PingableRedis) -> list[str]:
         """Return user-safe errors for unavailable dependencies; empty means ready."""
@@ -44,43 +48,69 @@ class HealthcheckService:
         return errors
 
     async def close(self) -> None:
-        """Wait for an active probe up to its original deadline."""
+        """Stop accepting probes and reap any active child."""
+        self._closed = True
         if self._database_probe is not None and not self._database_probe.done():
-            await self._wait_for_database(self._database_probe)
+            if self._database_process is not None:
+                self._kill(self._database_process)
+            await asyncio.shield(self._database_probe)
 
     async def _database_ready(self) -> bool:
+        if self._closed:
+            return False
         if self._database_probe is None or self._database_probe.done():
-            self._database_deadline = time.monotonic() + self._timeout_seconds
-            self._database_probe = asyncio.get_running_loop().run_in_executor(
-                None, self._probe_database, self._database_deadline
-            )
-        return await self._wait_for_database(self._database_probe)
+            deadline = asyncio.get_running_loop().time() + self._timeout_seconds
+            self._database_probe = asyncio.create_task(self._probe_database(deadline))
+        # A canceled request must leave the shared child available to other callers.
+        return await asyncio.shield(self._database_probe)
 
-    async def _wait_for_database(self, probe: asyncio.Future[bool]) -> bool:
-        remaining = self._database_deadline - time.monotonic()
-        # A deadline or caller cancellation must leave the worker in flight
-        # until it releases the connection.
-        await asyncio.wait({probe}, timeout=max(0.0, remaining))
-        if not probe.done():
-            _log.warning("Readiness: database check exceeded its deadline")
-            return False
-        return probe.result()
-
-    def _probe_database(self, deadline: float) -> bool:
+    async def _probe_database(self, deadline: float) -> bool:
+        loop = asyncio.get_running_loop()
         try:
-            if time.monotonic() >= deadline:
+            if self._closed or loop.time() >= deadline:
                 return False
-            # On exit SQLAlchemy rolls back the implicit transaction and
-            # returns the connection to the application pool.
-            with self._engine.connect() as connection:
-                if time.monotonic() >= deadline:
+            # Let launch finish so cleanup always has a process handle.
+            process = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "ihub_server.services._postgres_probe",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            self._database_process = process
+            try:
+                if self._closed:
                     return False
-                connection.exec_driver_sql("SET LOCAL statement_timeout = 2500")
-                connection.exec_driver_sql("SELECT 1")
-        except (SQLAlchemyError, OSError, TimeoutError):
-            _log.warning("Readiness: database check failed", exc_info=True)
-            return False
-        return time.monotonic() < deadline
+                async with asyncio.timeout_at(deadline):
+                    await process.communicate(self._database_connect_parameters)
+                if self._closed:
+                    return False
+                if loop.time() >= deadline:
+                    raise TimeoutError
+                if process.returncode == 0:
+                    return True
+                _log.warning("Readiness: database check failed")
+            finally:
+                self._kill(process)
+                if process.stdin is not None:
+                    process.stdin.close()
+                await process.wait()
+                self._database_process = None
+        except TimeoutError:
+            _log.warning("Readiness: database check exceeded its deadline")
+        except OSError:
+            _log.warning("Readiness: database check failed")
+        return False
+
+    @staticmethod
+    def _kill(process: asyncio.subprocess.Process) -> None:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                # The child may have exited before asyncio received its exit status.
+                pass
 
     async def _redis_ready(self, redis_client: PingableRedis) -> bool:
         try:
