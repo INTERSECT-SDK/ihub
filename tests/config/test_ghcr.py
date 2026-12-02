@@ -104,6 +104,31 @@ class ComposePublicURLTests(unittest.TestCase):
             "http://localhost:8100/health", local["mcp"]["healthcheck"]["test"][-1]
         )
 
+    def test_mcp_healthchecks_ignore_proxy_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            tls = {
+                "NGINX_SERVER_NAME": "ihub.example.test",
+                "TLS_CERT_FILE": str(directory / "cert.pem"),
+                "TLS_KEY_FILE": str(directory / "private.key"),
+            }
+            for compose, overlay, variables in (
+                ("tests/integration/compose.yaml", None, {}),
+                ("docker-compose.prod.yml", None, tls),
+                ("docker-compose.dev-full.yml", None, {}),
+                (
+                    "docker-compose.ghcr.yml",
+                    "docker-compose.ghcr.build.yml",
+                    {"IHUB_VERSION": "local"},
+                ),
+            ):
+                with self.subTest(compose=compose, overlay=overlay):
+                    services = self.resolve(
+                        directory, variables, compose=compose, overlay=overlay
+                    )
+                    probe = services["mcp"]["healthcheck"]["test"][-1]
+                    self.assertIn("trust_env=False", probe)
+
     def assert_public_urls(self, services: dict, port: int) -> None:
         self.assertEqual(services["nginx"]["ports"][0]["published"], str(port))
         self.assertEqual(services["nginx"]["ports"][0]["target"], 8080)
