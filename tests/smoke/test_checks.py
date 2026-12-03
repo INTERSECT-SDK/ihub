@@ -17,13 +17,16 @@ MCP = "/ihub_mcp/mcp"
 MCP_HEALTH = "/ihub_mcp/health"
 HUB_HEALTH = "/hub/health"
 MARKETPLACE_HEALTH = "/health"
+UI_HEALTH_ROUTES = (HUB_HEALTH, MARKETPLACE_HEALTH)
+HEALTH_JSON = b'{ "status": "ok" }'
+HEALTH_REDIRECT_TARGET = "/health-redirect-target"
 DOCS = "/docs/"
 DOCS_SCRIPT = "vendor/docsify/9.8.7/docsify.min.js"
 DOCS_THEME = "vendor/docsify/9.8.7/themes/vue.css"
 DOCS_SCRIPT_TAG = f'<script src="{DOCS_SCRIPT}"></script>'.encode()
 DOCS_THEME_TAG = f'<link rel="stylesheet" href="{DOCS_THEME}">'.encode()
 # Published images that predate these routes answer 404.
-BUILD_ONLY_ROUTES = (MCP_HEALTH, HUB_HEALTH, MARKETPLACE_HEALTH)
+BUILD_ONLY_ROUTES = (MCP_HEALTH, *UI_HEALTH_ROUTES)
 
 
 class SmokeRunnerTests(unittest.TestCase):
@@ -74,6 +77,8 @@ class SmokeRunnerTests(unittest.TestCase):
                 elif action == "hanging body":
                     self.reply(200, b"short", length=20)
                     fixture.hold_response.wait(20)
+                elif action == "health redirect":
+                    self.reply(302, headers=(("Location", HEALTH_REDIRECT_TARGET),))
                 elif self.path == "/api/v1/auth/":
                     self.reply(
                         303,
@@ -150,7 +155,10 @@ class SmokeRunnerTests(unittest.TestCase):
         )
 
     def serve_current_frontend_build(self):
-        self.missing_routes -= {HUB_HEALTH, MARKETPLACE_HEALTH}
+        self.missing_routes.difference_update(UI_HEALTH_ROUTES)
+        for path in UI_HEALTH_ROUTES:
+            self.bodies[path] = HEALTH_JSON
+            self.content_types[path] = "application/json; charset=utf-8"
         self.bodies[DOCS] = b"<!doctype html>" + DOCS_THEME_TAG + DOCS_SCRIPT_TAG
         self.content_types[DOCS] = "text/html"
         self.bodies[DOCS + DOCS_SCRIPT] = b"window.Docsify = {};"
@@ -391,8 +399,9 @@ class SmokeRunnerTests(unittest.TestCase):
         self.assertEqual(self.requests[MARKETPLACE_HEALTH], 0)
 
     def test_opted_in_run_requires_frontend_health_routes(self):
-        for path in (HUB_HEALTH, MARKETPLACE_HEALTH):
+        for path in UI_HEALTH_ROUTES:
             with self.subTest(path=path):
+                self.serve_current_frontend_build()
                 self.missing_routes = {path}
                 self.assert_failed(
                     self.run_smoke(check_frontend_build=True), path, "HTTP 404"
@@ -403,3 +412,36 @@ class SmokeRunnerTests(unittest.TestCase):
         self.assert_passed(self.run_smoke(check_frontend_build=True))
         self.assertEqual(self.requests[HUB_HEALTH], 1)
         self.assertEqual(self.requests[MARKETPLACE_HEALTH], 1)
+
+    def test_frontend_health_redirects_are_rejected_without_following(self):
+        self.bodies[HEALTH_REDIRECT_TARGET] = HEALTH_JSON
+        self.content_types[HEALTH_REDIRECT_TARGET] = "application/json"
+        for path in UI_HEALTH_ROUTES:
+            with self.subTest(path=path):
+                self.serve_current_frontend_build()
+                self.responses[path] = ["health redirect"]
+                self.assert_failed(
+                    self.run_smoke(check_frontend_build=True),
+                    f'{path}: expected HTTP 200 with application/json and {{"status":"ok"}}',
+                    "HTTP 302",
+                )
+                self.assertEqual(self.requests[HEALTH_REDIRECT_TARGET], 0)
+
+    def test_frontend_health_rejects_invalid_200_responses(self):
+        for path in UI_HEALTH_ROUTES:
+            for content_type, body in (
+                ("text/html", b"<html>fixture-body</html>"),
+                ("application/json", b'{"status":"fixture-body"'),
+                ("application/json", b'{"status":"fixture-body"}'),
+                ("application/json", b'{"status":"ok","extra":"fixture-body"}'),
+            ):
+                with self.subTest(path=path, content_type=content_type, body=body):
+                    self.serve_current_frontend_build()
+                    self.bodies[path] = body
+                    self.content_types[path] = content_type
+                    result = self.run_smoke(check_frontend_build=True)
+                    self.assert_failed(
+                        result,
+                        f'{path}: expected HTTP 200 with application/json and {{"status":"ok"}}',
+                    )
+                    self.assertNotIn("fixture-body", result.stderr)

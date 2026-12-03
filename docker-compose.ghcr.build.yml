@@ -26,12 +26,18 @@ services:
     healthcheck:
       # Next standalone binds to $HOSTNAME (the container id), not localhost.
       test:
-        [
-          "CMD",
-          "node",
-          "-e",
-          "fetch('http://' + require('os').hostname() + ':3000/hub/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
-        ]
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://' + require('os').hostname() + ':3000/hub/health', { redirect: 'error' })
+          .then(async response => {
+            if (response.status !== 200 ||
+                response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return false
+            const body = await response.json()
+            return body?.status === 'ok' && Object.keys(body).length === 1
+          })
+          .then(healthy => process.exit(healthy ? 0 : 1), () => process.exit(1))
       interval: 10s
       retries: 10
       start_period: 10s
@@ -46,12 +52,18 @@ services:
     healthcheck:
       # Next standalone binds to $HOSTNAME (the container id), not localhost.
       test:
-        [
-          "CMD",
-          "node",
-          "-e",
-          "fetch('http://' + require('os').hostname() + ':3001/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
-        ]
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://' + require('os').hostname() + ':3001/health', { redirect: 'error' })
+          .then(async response => {
+            if (response.status !== 200 ||
+                response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return false
+            const body = await response.json()
+            return body?.status === 'ok' && Object.keys(body).length === 1
+          })
+          .then(healthy => process.exit(healthy ? 0 : 1), () => process.exit(1))
       interval: 10s
       retries: 10
       start_period: 10s

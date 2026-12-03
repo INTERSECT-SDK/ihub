@@ -177,6 +177,33 @@ def reject_json_constant(value: str) -> None:
     raise ValueError(f"invalid JSON constant {value}")
 
 
+def check_ui_health(
+    base_url: str, path: str, startup_timeout: float, body: Path
+) -> None:
+    expected = f'{path}: expected HTTP 200 with application/json and {{"status":"ok"}}'
+    try:
+        content_type = check(
+            base_url,
+            path,
+            startup_timeout=startup_timeout,
+            curl_args=("--no-location",),
+            output=str(body),
+        )
+    except SmokeCheckFailed as exc:
+        raise SmokeCheckFailed(f"{expected} ({exc})") from exc
+
+    if content_type.partition(";")[0].strip().lower() != "application/json":
+        raise SmokeCheckFailed(expected)
+    try:
+        payload = json.loads(
+            body.read_text(encoding="utf-8-sig"), parse_constant=reject_json_constant
+        )
+    except ValueError as exc:
+        raise SmokeCheckFailed(expected) from exc
+    if payload != {"status": "ok"}:
+        raise SmokeCheckFailed(expected)
+
+
 def validate_mcp_response(body: Path, content_type: str) -> None:
     try:
         media_type = content_type.partition(";")[0].strip().lower()
@@ -294,7 +321,7 @@ def run_checks(
     # assets would fail these, so they run only against current builds.
     if check_frontend_build:
         for path in ("/hub/health", "/health"):
-            check(base_url, path, startup_timeout=startup_timeout)
+            check_ui_health(base_url, path, startup_timeout, directory / "ui-health")
         check_docs_assets(base_url, directory)
 
     if check_mcp_health:
