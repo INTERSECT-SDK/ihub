@@ -173,6 +173,9 @@ def parse_broker_messages(
 
     parsed_messages = []
     for name in _user_capability_names(capabilities):
+        if not isinstance(name, str) or not name:
+            msg = "Lifecycle advertisement capability name must be a non-empty string"
+            raise TypeError(msg)
         capability = capabilities[name]
         info = ParsedBrokerMessage(message_id, broker_id, created_at, hierarchy)
         info.endpoints_schema = _capability_endpoints_schema(capability, components)
