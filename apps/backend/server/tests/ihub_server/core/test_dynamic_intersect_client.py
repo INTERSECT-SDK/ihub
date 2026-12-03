@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from ihub_server.core import dynamic_intersect_client as client_module
 from ihub_server.core.dynamic_intersect_client import DynamicCoreServiceIntersectClient
 from ihub_server.services.lifecycle_message_stream import LifecycleMessageStreamManager
-from ihub_server.utils.lifecycle_message import parse_broker_message
+from ihub_server.utils.lifecycle_message import parse_broker_messages
 from pika.exceptions import ConnectionWrongStateError
 
 
@@ -231,7 +231,7 @@ def test_recursive_schema_is_delivered_and_streamed_without_expansion(monkeypatc
 
 
 def test_unsupported_schema_shape_is_logged_as_rejected_without_payload(monkeypatch, caplog):
-    client = _make_client(parse_broker_message, ingest_enabled=True)
+    client = _make_client(parse_broker_messages, ingest_enabled=True)
     monkeypatch.setattr(
         client_module,
         "validate_lifecycle_message_headers",

@@ -58,57 +58,109 @@ class LifecycleMessageIdentity:
     sdk_capability_name: str
 
 
-def extract_lifecycle_identity(
+def _user_capability_names(capabilities: dict[str, Any]) -> list[str]:
+    """Return the advertised capability names, skipping the SDK base capability.
+
+    The INTERSECT SDK always advertises its own core capability first; every
+    entry after it is a capability implemented by the service.
+    """
+    return list(capabilities)[1:]
+
+
+def extract_lifecycle_identities(
     msg_headers: LifecycleMessageHeaders,
     msg_payload: dict[str, Any],
     broker_id: int,
-) -> LifecycleMessageIdentity | None:
-    """Extract identity without validating endpoint or component metadata."""
+) -> list[LifecycleMessageIdentity]:
+    """Extract one identity per advertised capability without validating endpoints.
+
+    Returns an empty list when the message lacks the context needed to attribute
+    an ingest failure to a capability.
+    """
     source = getattr(msg_headers, "source", None)
     if not isinstance(source, str):
-        return None
+        return []
 
     hierarchy_parts = source.split(".")
     if len(hierarchy_parts) != 5 or any(not part for part in hierarchy_parts):
-        return None
+        return []
 
     if not isinstance(msg_payload, dict):
-        return None
+        return []
     schema = msg_payload.get("schema")
     if not isinstance(schema, dict):
-        return None
+        return []
     capabilities = schema.get("capabilities")
-    if not isinstance(capabilities, dict) or len(capabilities) < 2:
-        return None
+    if not isinstance(capabilities, dict):
+        return []
 
-    sdk_capability_name = list(capabilities)[1]
-    if not isinstance(sdk_capability_name, str) or not sdk_capability_name:
-        return None
-
-    return LifecycleMessageIdentity(
-        message_id=str(getattr(msg_headers, "message_id", "")),
-        broker_id=broker_id,
-        hierarchy=Hierarchy(
-            organization=hierarchy_parts[0],
-            facility=hierarchy_parts[1],
-            system=hierarchy_parts[2],
-            subsystem=hierarchy_parts[3],
-            service=hierarchy_parts[4],
-        ),
-        sdk_capability_name=sdk_capability_name,
+    hierarchy = Hierarchy(
+        organization=hierarchy_parts[0],
+        facility=hierarchy_parts[1],
+        system=hierarchy_parts[2],
+        subsystem=hierarchy_parts[3],
+        service=hierarchy_parts[4],
     )
+    message_id = str(getattr(msg_headers, "message_id", ""))
+    return [
+        LifecycleMessageIdentity(
+            message_id=message_id,
+            broker_id=broker_id,
+            hierarchy=hierarchy,
+            sdk_capability_name=name,
+        )
+        for name in _user_capability_names(capabilities)
+        if isinstance(name, str) and name
+    ]
 
 
-def parse_broker_message(
+def _capability_endpoints_schema(
+    capability: Any,
+    components: dict[str, Any] | None,
+) -> dict[str, Any]:
+    if not isinstance(capability, dict):
+        msg = "Lifecycle advertisement capability definition must be an object"
+        raise TypeError(msg)
+
+    if not isinstance(capability.get("endpoints"), dict):
+        msg = "Lifecycle advertisement capability endpoints must be an object"
+        raise TypeError(msg)
+
+    endpoints_schema = deepcopy(capability)
+    if components is not None:
+        endpoints_schema["components"] = deepcopy(components)
+    return endpoints_schema
+
+
+def parse_broker_messages(
     msg_headers: LifecycleMessageHeaders, msg_payload: dict[str, Any], broker_id: int | None = None
-) -> ParsedBrokerMessage | None:
-    """Parse the broker message"""
-    source: str = msg_headers.source
-    created_at = parser.parse(msg_headers.created_at.isoformat())
+) -> list[ParsedBrokerMessage]:
+    """Parse a lifecycle advertisement into one message per service capability.
 
-    msg_id: str = str(msg_headers.message_id)
-    organization, facility, system, subsystem, service = source.split(".")
+    Returns an empty list for lifecycle messages that carry no schema. Raises
+    when any advertised capability is malformed, so a service's advertisement is
+    applied all-or-nothing.
+    """
+    if not isinstance(msg_payload, dict) or "schema" not in msg_payload:
+        # May parse other types of messages in the future.
+        return []
 
+    schema = msg_payload["schema"]
+    if not isinstance(schema, dict):
+        msg = "Lifecycle advertisement schema must be an object"
+        raise TypeError(msg)
+
+    capabilities = schema.get("capabilities")
+    if not isinstance(capabilities, dict) or len(_user_capability_names(capabilities)) == 0:
+        msg = "Lifecycle advertisement capabilities must contain a capability definition"
+        raise ValueError(msg)
+
+    components = schema.get("components")
+    if components is not None and not isinstance(components, dict):
+        msg = "Lifecycle advertisement components must be an object"
+        raise TypeError(msg)
+
+    organization, facility, system, subsystem, service = msg_headers.source.split(".")
     hierarchy = Hierarchy(
         organization=organization,
         facility=facility,
@@ -116,46 +168,18 @@ def parse_broker_message(
         subsystem=subsystem,
         service=service,
     )
-    info = ParsedBrokerMessage(msg_id, broker_id, created_at, hierarchy)
+    message_id = str(msg_headers.message_id)
+    created_at = parser.parse(msg_headers.created_at.isoformat())
 
-    if not isinstance(msg_payload, dict) or "schema" not in msg_payload:
-        # Return None for now. May parse other types of messages in the future.
-        return None
-
-    schema = msg_payload["schema"]
-    if not isinstance(schema, dict):
-        msg = "Lifecycle advertisement schema must be an object"
-        raise TypeError(msg)
-
-    # Note: lifecycle message has 'capabilities', but describes single capability.
-    # Keep the established second-entry selection because it is part of the current
-    # SDK advertisement contract (the first entry is BaseCapability).
-    capability_schema = schema.get("capabilities")
-    if not isinstance(capability_schema, dict) or len(capability_schema) < 2:
-        msg = "Lifecycle advertisement capabilities must contain a capability definition"
-        raise ValueError(msg)
-
-    sdk_capability_name = list(capability_schema)[1]
-    selected_capability = capability_schema[sdk_capability_name]
-    if not isinstance(selected_capability, dict):
-        msg = "Lifecycle advertisement capability definition must be an object"
-        raise TypeError(msg)
-
-    endpoints = selected_capability.get("endpoints")
-    if not isinstance(endpoints, dict):
-        msg = "Lifecycle advertisement capability endpoints must be an object"
-        raise TypeError(msg)
-
-    endpoints_schema = deepcopy(selected_capability)
-    components = schema.get("components")
-    if components is not None:
-        if not isinstance(components, dict):
-            msg = "Lifecycle advertisement components must be an object"
+    parsed_messages = []
+    for name in _user_capability_names(capabilities):
+        if not isinstance(name, str) or not name:
+            msg = "Lifecycle advertisement capability name must be a non-empty string"
             raise TypeError(msg)
-        endpoints_schema["components"] = deepcopy(components)
-
-    info.endpoints_schema = endpoints_schema
-    info.sdk_capability_name = sdk_capability_name
-    info.endpoint_names = ", ".join(endpoints)
-
-    return info
+        capability = capabilities[name]
+        info = ParsedBrokerMessage(message_id, broker_id, created_at, hierarchy)
+        info.endpoints_schema = _capability_endpoints_schema(capability, components)
+        info.sdk_capability_name = name
+        info.endpoint_names = ", ".join(capability["endpoints"])
+        parsed_messages.append(info)
+    return parsed_messages

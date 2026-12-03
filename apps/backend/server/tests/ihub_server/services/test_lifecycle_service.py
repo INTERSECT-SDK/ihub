@@ -9,34 +9,38 @@ from sqlmodel import Session, create_engine, select
 from ihub_server.models import Capability, LifecycleMessage, Service
 from ihub_server.models.service import Hierarchy
 from ihub_server.services import lifecycle as lifecycle_module
+from ihub_server.services.capabilities import CapabilityService
 from ihub_server.services.lifecycle import LifecycleIngestService, LifecycleMessageService
 from ihub_server.utils.lifecycle_message import ParsedBrokerMessage
 
 
-def test_create_from_message_returns_none(monkeypatch):
+def test_create_from_message_returns_empty_without_advertisement(monkeypatch):
     service = LifecycleMessageService(session=None)
-    monkeypatch.setattr(lifecycle_module, "parse_broker_message", lambda *_a: None)
+    monkeypatch.setattr(lifecycle_module, "parse_broker_messages", lambda *_a: [])
 
-    assert service.create_from_message({}, {}, broker_id=1) is None
+    assert service.create_from_message({}, {}, broker_id=1) == []
 
 
-def test_create_from_message_persists(monkeypatch):
+def test_create_from_message_persists_each_capability(monkeypatch):
     service = LifecycleMessageService(session=None)
-    parsed = SimpleNamespace()
-    monkeypatch.setattr(lifecycle_module, "parse_broker_message", lambda *_a: parsed)
+    first, second = SimpleNamespace(name="first"), SimpleNamespace(name="second")
+    monkeypatch.setattr(lifecycle_module, "parse_broker_messages", lambda *_a: [first, second])
     monkeypatch.setattr(
         lifecycle_module.lifecycle_repository,
         "create_lifecycle_message",
-        lambda *_a: "created",
+        lambda _session, parsed: f"created-{parsed.name}",
     )
 
-    assert service.create_from_message({}, {}, broker_id=1) == "created"
+    assert service.create_from_message({}, {}, broker_id=1) == [
+        "created-first",
+        "created-second",
+    ]
 
 
 def test_handle_lifecycle_message_skips_when_unparsed(monkeypatch):
     calls = []
 
-    monkeypatch.setattr(lifecycle_module, "parse_broker_message", lambda *_a: None)
+    monkeypatch.setattr(lifecycle_module, "parse_broker_messages", lambda *_a: [])
 
     @contextmanager
     def session_factory():
@@ -52,7 +56,7 @@ def test_handle_lifecycle_message_skips_when_unparsed(monkeypatch):
 
 def test_handle_lifecycle_message_upserts(monkeypatch):
     parsed = SimpleNamespace()
-    monkeypatch.setattr(lifecycle_module, "parse_broker_message", lambda *_a: parsed)
+    monkeypatch.setattr(lifecycle_module, "parse_broker_messages", lambda *_a: [parsed])
     monkeypatch.setattr(
         lifecycle_module.broker_repository,
         "get_broker",
@@ -104,7 +108,7 @@ def test_handle_lifecycle_message_upserts(monkeypatch):
 
 def test_handle_lifecycle_message_skips_when_broker_disconnected(monkeypatch):
     parsed = SimpleNamespace()
-    monkeypatch.setattr(lifecycle_module, "parse_broker_message", lambda *_a: parsed)
+    monkeypatch.setattr(lifecycle_module, "parse_broker_messages", lambda *_a: [parsed])
     monkeypatch.setattr(
         lifecycle_module.broker_repository,
         "get_broker",
@@ -146,7 +150,7 @@ def test_handle_lifecycle_message_skips_when_broker_disconnected(monkeypatch):
 
 def test_handle_lifecycle_message_skips_when_broker_missing(monkeypatch):
     parsed = SimpleNamespace()
-    monkeypatch.setattr(lifecycle_module, "parse_broker_message", lambda *_a: parsed)
+    monkeypatch.setattr(lifecycle_module, "parse_broker_messages", lambda *_a: [parsed])
     monkeypatch.setattr(
         lifecycle_module.broker_repository,
         "get_broker",
@@ -229,7 +233,7 @@ def test_duplicate_lifecycle_ingest_refreshes_capability_schema(monkeypatch):
             ),
         ]
     )
-    monkeypatch.setattr(lifecycle_module, "parse_broker_message", lambda *_args: next(messages))
+    monkeypatch.setattr(lifecycle_module, "parse_broker_messages", lambda *_args: [next(messages)])
     monkeypatch.setattr(
         lifecycle_module.broker_repository,
         "get_broker",
@@ -398,7 +402,7 @@ def test_lifecycle_ingest_scopes_same_capability_name_to_service(monkeypatch):
             ),
         ]
     )
-    monkeypatch.setattr(lifecycle_module, "parse_broker_message", lambda *_args: next(messages))
+    monkeypatch.setattr(lifecycle_module, "parse_broker_messages", lambda *_args: [next(messages)])
     monkeypatch.setattr(
         lifecycle_module.broker_repository,
         "get_broker",
@@ -577,4 +581,93 @@ def test_persistence_failure_preserves_last_successful_metadata(monkeypatch):
         assert lifecycle.message_id == "failed-save"
         assert lifecycle.endpoint_names == "preserved"
 
+    engine.dispose()
+
+
+def _multi_capability_payload(*, invalid_capability: str | None = None):
+    capabilities = {
+        "intersect_sdk": {"endpoints": {"get_status": {}}},
+        "FirstCapability": {"endpoints": {"first": {}}},
+        "SecondCapability": {"endpoints": {"second": {}}},
+        "ThirdCapability": {"endpoints": {"third": {}}},
+    }
+    if invalid_capability is not None:
+        capabilities[invalid_capability] = {"endpoints": []}
+    return {"schema": {"capabilities": capabilities}}
+
+
+def test_lifecycle_ingest_persists_every_capability_of_a_service(monkeypatch):
+    engine = _create_lifecycle_health_engine()
+    monkeypatch.setattr(
+        lifecycle_module.broker_repository,
+        "get_broker",
+        lambda *_args: SimpleNamespace(status="connected"),
+    )
+
+    LifecycleIngestService(lambda: Session(engine)).handle_lifecycle_message(
+        _lifecycle_health_headers("multi-capability"),
+        _multi_capability_payload(),
+        broker_id=1,
+    )
+
+    with Session(engine) as session:
+        service = session.exec(select(Service)).one()
+        capabilities = CapabilityService(session).list_capabilities_for_service(
+            service.id, offset=0, limit=100
+        )
+        lifecycle_messages = session.exec(select(LifecycleMessage)).all()
+
+    assert sorted(capability.name for capability in capabilities) == [
+        "FirstCapability",
+        "SecondCapability",
+        "ThirdCapability",
+    ]
+    assert {capability.name: capability.endpoints_schema for capability in capabilities} == {
+        "FirstCapability": {"endpoints": {"first": {}}},
+        "SecondCapability": {"endpoints": {"second": {}}},
+        "ThirdCapability": {"endpoints": {"third": {}}},
+    }
+    assert all(capability.lifecycle_last_updated for capability in capabilities)
+    assert sorted(message.sdk_capability_name for message in lifecycle_messages) == [
+        "FirstCapability",
+        "SecondCapability",
+        "ThirdCapability",
+    ]
+    engine.dispose()
+
+
+def test_rejected_multi_capability_advertisement_marks_every_capability(monkeypatch):
+    engine = _create_lifecycle_health_engine()
+    monkeypatch.setattr(
+        lifecycle_module.broker_repository,
+        "get_broker",
+        lambda *_args: SimpleNamespace(status="connected"),
+    )
+    ingest = LifecycleIngestService(lambda: Session(engine))
+    ingest.handle_lifecycle_message(
+        _lifecycle_health_headers("accepted"),
+        _multi_capability_payload(),
+        broker_id=1,
+    )
+
+    with pytest.raises(TypeError, match="endpoints must be an object"):
+        ingest.handle_lifecycle_message(
+            _lifecycle_health_headers("rejected"),
+            _multi_capability_payload(invalid_capability="SecondCapability"),
+            broker_id=1,
+        )
+
+    with Session(engine) as session:
+        capabilities = session.exec(select(Capability)).all()
+
+    assert {capability.name: capability.lifecycle_error for capability in capabilities} == {
+        "FirstCapability": lifecycle_module.LIFECYCLE_PARSING_ERROR,
+        "SecondCapability": lifecycle_module.LIFECYCLE_PARSING_ERROR,
+        "ThirdCapability": lifecycle_module.LIFECYCLE_PARSING_ERROR,
+    }
+    assert {capability.name: capability.endpoints_schema for capability in capabilities} == {
+        "FirstCapability": {"endpoints": {"first": {}}},
+        "SecondCapability": {"endpoints": {"second": {}}},
+        "ThirdCapability": {"endpoints": {"third": {}}},
+    }
     engine.dispose()
