@@ -3,10 +3,12 @@
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
@@ -24,6 +26,48 @@ MCP_REQUEST = {
         "clientInfo": {"name": "compose-smoke", "version": "0"},
     },
 }
+
+
+# Air-gapped clusters cannot reach a CDN, so the docs page must load only
+# assets vendored next to it.
+DOCS_PATH = "/docs/"
+DOCS_EXTERNAL_ASSET = re.compile(r"(?:https?:)?//", re.IGNORECASE)
+DOCS_REQUIRED_ASSETS = {
+    "script": "docsify.min.js",
+    "stylesheet": "themes/vue.css",
+}
+DOCS_MEDIA_TYPES = {
+    "script": ("text/javascript", "application/javascript"),
+    "stylesheet": ("text/css",),
+}
+
+
+class DocsAssetParser(HTMLParser):
+    """Collect external and vendored src and href references from HTML tags."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.external_count = 0
+        self.vendor_assets: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        rel = (attributes.get("rel") or "").lower().split()
+        for name in ("src", "href"):
+            reference = (attributes.get(name) or "").strip()
+            if DOCS_EXTERNAL_ASSET.match(reference):
+                self.external_count += 1
+                continue
+            asset = reference.removeprefix(DOCS_PATH).removeprefix("./")
+            if not asset.startswith("vendor/"):
+                continue
+
+            kind = ""
+            if tag == "script" and name == "src":
+                kind = "script"
+            elif tag == "link" and name == "href" and "stylesheet" in rel:
+                kind = "stylesheet"
+            self.vendor_assets.append((asset, kind))
 
 
 class SmokeCheckFailed(RuntimeError):
@@ -133,6 +177,33 @@ def reject_json_constant(value: str) -> None:
     raise ValueError(f"invalid JSON constant {value}")
 
 
+def check_ui_health(
+    base_url: str, path: str, startup_timeout: float, body: Path
+) -> None:
+    expected = f'{path}: expected HTTP 200 with application/json and {{"status":"ok"}}'
+    try:
+        content_type = check(
+            base_url,
+            path,
+            startup_timeout=startup_timeout,
+            curl_args=("--no-location",),
+            output=str(body),
+        )
+    except SmokeCheckFailed as exc:
+        raise SmokeCheckFailed(f"{expected} ({exc})") from exc
+
+    if content_type.partition(";")[0].strip().lower() != "application/json":
+        raise SmokeCheckFailed(expected)
+    try:
+        payload = json.loads(
+            body.read_text(encoding="utf-8-sig"), parse_constant=reject_json_constant
+        )
+    except ValueError as exc:
+        raise SmokeCheckFailed(expected) from exc
+    if payload != {"status": "ok"}:
+        raise SmokeCheckFailed(expected)
+
+
 def validate_mcp_response(body: Path, content_type: str) -> None:
     try:
         media_type = content_type.partition(";")[0].strip().lower()
@@ -170,8 +241,56 @@ def validate_mcp_response(body: Path, content_type: str) -> None:
         raise SmokeCheckFailed(f"{MCP_PATH}: HTTP 200, {exc}") from exc
 
 
+def check_docs_assets(base_url: str, directory: Path) -> None:
+    """Require the vendored Docsify references and validate their downloads."""
+    page_file = directory / "docs-page"
+    check(base_url, DOCS_PATH, output=str(page_file))
+    parser = DocsAssetParser()
+    parser.feed(page_file.read_text(encoding="utf-8", errors="replace"))
+    parser.close()
+    if parser.external_count:
+        raise SmokeCheckFailed(
+            f"{DOCS_PATH}: {parser.external_count} external asset reference(s)"
+        )
+
+    for kind, filename in DOCS_REQUIRED_ASSETS.items():
+        pattern = re.compile(rf"vendor/docsify/[^/]+/{re.escape(filename)}")
+        if not any(
+            asset_kind == kind and pattern.fullmatch(urlsplit(asset).path)
+            for asset, asset_kind in parser.vendor_assets
+        ):
+            raise SmokeCheckFailed(
+                f"{DOCS_PATH}: missing {kind} reference to vendor/docsify/<version>/{filename}"
+            )
+
+    for asset, kind in parser.vendor_assets:
+        path = f"{DOCS_PATH}{asset}"
+        suffix = Path(urlsplit(asset).path).suffix
+        asset_file = directory / "docs-asset"
+        content_type = check(base_url, path, output=str(asset_file))
+        if not kind:
+            kind = {".css": "stylesheet", ".js": "script"}.get(suffix, "")
+        expected_types = DOCS_MEDIA_TYPES.get(kind)
+        media_type = content_type.partition(";")[0].strip().lower()
+        if expected_types and media_type not in expected_types:
+            received = repr(content_type) if content_type else "no Content-Type"
+            raise SmokeCheckFailed(
+                f"{path}: expected {' or '.join(expected_types)}, got {received}"
+            )
+        is_stylesheet = kind == "stylesheet" or suffix == ".css"
+        if is_stylesheet and "@import" in asset_file.read_text(
+            encoding="utf-8", errors="replace"
+        ):
+            raise SmokeCheckFailed(f"{path}: CSS uses @import")
+
+
 def run_checks(
-    base_url: str, startup_timeout: float, directory: Path, *, check_mcp_health: bool
+    base_url: str,
+    startup_timeout: float,
+    directory: Path,
+    *,
+    check_mcp_health: bool,
+    check_frontend_build: bool,
 ) -> None:
     jar = str(directory / "cookies")
     check(base_url, "/api/v1/healthcheck", startup_timeout=startup_timeout)
@@ -193,10 +312,17 @@ def run_checks(
     )
     for path, curl_args in (
         ("/", ("--location",)),
-        ("/docs/", ()),
+        (DOCS_PATH, ()),
         ("/ijupyterhub/hub/health", ()),
     ):
         check(base_url, path, startup_timeout=startup_timeout, curl_args=curl_args)
+
+    # Published images that predate the UI health routes and vendored docs
+    # assets would fail these, so they run only against current builds.
+    if check_frontend_build:
+        for path in ("/hub/health", "/health"):
+            check_ui_health(base_url, path, startup_timeout, directory / "ui-health")
+        check_docs_assets(base_url, directory)
 
     if check_mcp_health:
         check(base_url, "/ihub_mcp/health", startup_timeout=startup_timeout)
@@ -233,6 +359,7 @@ def main() -> int:
                 startup_timeout,
                 Path(directory),
                 check_mcp_health=os.environ.get("CHECK_MCP_HEALTH") == "1",
+                check_frontend_build=os.environ.get("CHECK_FRONTEND_BUILD") == "1",
             )
     except (OSError, SmokeCheckFailed, ValueError) as exc:
         print(f"FAIL  {exc}", file=sys.stderr)

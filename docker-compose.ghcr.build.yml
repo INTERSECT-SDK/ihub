@@ -22,12 +22,52 @@ services:
       dockerfile: apps/frontend/hub/Dockerfile
       target: runner
       args: *build-args
+    # The health route requires a current build. Older releases lack it.
+    healthcheck:
+      # Next standalone binds to $HOSTNAME (the container id), not localhost.
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://' + require('os').hostname() + ':3000/hub/health', { redirect: 'error' })
+          .then(async response => {
+            if (response.status !== 200 ||
+                response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return false
+            const body = await response.json()
+            return body?.status === 'ok' && Object.keys(body).length === 1
+          })
+          .then(healthy => process.exit(healthy ? 0 : 1), () => process.exit(1))
+      interval: 10s
+      retries: 10
+      start_period: 10s
+      timeout: 10s
   marketplace:
     build:
       context: .
       dockerfile: apps/frontend/marketplace/Dockerfile
       target: runner
       args: *build-args
+    # The health route requires a current build. Older releases lack it.
+    healthcheck:
+      # Next standalone binds to $HOSTNAME (the container id), not localhost.
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://' + require('os').hostname() + ':3001/health', { redirect: 'error' })
+          .then(async response => {
+            if (response.status !== 200 ||
+                response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return false
+            const body = await response.json()
+            return body?.status === 'ok' && Object.keys(body).length === 1
+          })
+          .then(healthy => process.exit(healthy ? 0 : 1), () => process.exit(1))
+      interval: 10s
+      retries: 10
+      start_period: 10s
+      timeout: 10s
   docs:
     build:
       context: apps/frontend/docs

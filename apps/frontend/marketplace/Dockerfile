@@ -41,7 +41,8 @@ ENV NODE_ENV=production \
 # Don't run production as root
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 ${APP_NAME}
-USER ${APP_NAME}
+# Numeric so Kubernetes runAsNonRoot can verify the user is not root.
+USER 1001:1001
 
 # Automatically leverage output traces to reduce image size
 # https://nextjs.org/docs/advanced-features/output-file-tracing

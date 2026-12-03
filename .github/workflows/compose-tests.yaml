@@ -40,7 +40,8 @@ jobs:
       - name: Smoke checks
         env:
           CHECK_MCP_HEALTH: "1"
-          NON_ROOT_CONTAINERS: "ihub-server ihub-mcp"
+          CHECK_FRONTEND_BUILD: "1"
+          NON_ROOT_CONTAINERS: "ihub-server ihub-mcp ihub-ui ihub-marketplace ihub-docs"
         run: tests/smoke/compose_smoke.sh
 
       - name: Show logs on failure

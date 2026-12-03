@@ -15,12 +15,27 @@ RUNNER = Path(__file__).with_name("checks.py")
 READINESS = "/api/v1/healthcheck"
 MCP = "/ihub_mcp/mcp"
 MCP_HEALTH = "/ihub_mcp/health"
+HUB_HEALTH = "/hub/health"
+MARKETPLACE_HEALTH = "/health"
+UI_HEALTH_ROUTES = (HUB_HEALTH, MARKETPLACE_HEALTH)
+HEALTH_JSON = b'{ "status": "ok" }'
+HEALTH_REDIRECT_TARGET = "/health-redirect-target"
+DOCS = "/docs/"
+DOCS_SCRIPT = "vendor/docsify/9.8.7/docsify.min.js"
+DOCS_THEME = "vendor/docsify/9.8.7/themes/vue.css"
+DOCS_SCRIPT_TAG = f'<script src="{DOCS_SCRIPT}"></script>'.encode()
+DOCS_THEME_TAG = f'<link rel="stylesheet" href="{DOCS_THEME}">'.encode()
+# Published images that predate these routes answer 404.
+BUILD_ONLY_ROUTES = (MCP_HEALTH, *UI_HEALTH_ROUTES)
 
 
 class SmokeRunnerTests(unittest.TestCase):
     def setUp(self):
         self.requests = Counter()
         self.responses = {}
+        self.bodies = {}
+        self.content_types = {}
+        self.missing_routes = set(BUILD_ONLY_ROUTES)
         self.hub_destination = "/hub/project"
         self.hold_response = Event()
         self.mcp_response = {
@@ -53,7 +68,7 @@ class SmokeRunnerTests(unittest.TestCase):
             def do_GET(self):
                 fixture.requests[self.path] += 1
                 actions = fixture.responses.get(self.path, [])
-                default_status = 404 if self.path == MCP_HEALTH else 200
+                default_status = 404 if self.path in fixture.missing_routes else 200
                 action = actions.pop(0) if actions else default_status
                 if action == "truncated":
                     self.reply(200, b"short", length=20)
@@ -62,6 +77,8 @@ class SmokeRunnerTests(unittest.TestCase):
                 elif action == "hanging body":
                     self.reply(200, b"short", length=20)
                     fixture.hold_response.wait(20)
+                elif action == "health redirect":
+                    self.reply(302, headers=(("Location", HEALTH_REDIRECT_TARGET),))
                 elif self.path == "/api/v1/auth/":
                     self.reply(
                         303,
@@ -80,7 +97,9 @@ class SmokeRunnerTests(unittest.TestCase):
                     else:
                         self.reply(200)
                 else:
-                    self.reply(200)
+                    content_type = fixture.content_types.get(self.path)
+                    headers = (("Content-Type", content_type),) if content_type else ()
+                    self.reply(200, fixture.bodies.get(self.path, b""), headers=headers)
 
             def do_POST(self):
                 fixture.requests[self.path] += 1
@@ -113,7 +132,7 @@ class SmokeRunnerTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.addCleanup(self.hold_response.set)
 
-    def run_smoke(self, timeout=3, *, check_mcp_health=False):
+    def run_smoke(self, timeout=3, *, check_mcp_health=False, check_frontend_build=False):
         env = os.environ | {
             "BASE_URL": f"http://127.0.0.1:{self.server.server_port}",
             "READY_TIMEOUT_SECONDS": str(timeout),
@@ -121,8 +140,11 @@ class SmokeRunnerTests(unittest.TestCase):
             "no_proxy": "127.0.0.1,localhost",
         }
         env.pop("CHECK_MCP_HEALTH", None)
+        env.pop("CHECK_FRONTEND_BUILD", None)
         if check_mcp_health:
             env["CHECK_MCP_HEALTH"] = "1"
+        if check_frontend_build:
+            env["CHECK_FRONTEND_BUILD"] = "1"
         return subprocess.run(
             [sys.executable, str(RUNNER)],
             env=env,
@@ -131,6 +153,18 @@ class SmokeRunnerTests(unittest.TestCase):
             timeout=20,
             check=False,
         )
+
+    def serve_current_frontend_build(self):
+        self.missing_routes.difference_update(UI_HEALTH_ROUTES)
+        for path in UI_HEALTH_ROUTES:
+            self.bodies[path] = HEALTH_JSON
+            self.content_types[path] = "application/json; charset=utf-8"
+        self.bodies[DOCS] = b"<!doctype html>" + DOCS_THEME_TAG + DOCS_SCRIPT_TAG
+        self.content_types[DOCS] = "text/html"
+        self.bodies[DOCS + DOCS_SCRIPT] = b"window.Docsify = {};"
+        self.bodies[DOCS + DOCS_THEME] = b"body { color: black; }"
+        self.content_types[DOCS + DOCS_SCRIPT] = "application/javascript"
+        self.content_types[DOCS + DOCS_THEME] = "text/css"
 
     def assert_passed(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -142,17 +176,22 @@ class SmokeRunnerTests(unittest.TestCase):
             self.assertIn(message, result.stderr)
 
     def test_delayed_services_each_get_their_own_window(self):
+        self.serve_current_frontend_build()
         self.responses[READINESS] = [503]
         self.responses["/hub"] = [502]
         self.responses["/ijupyterhub/hub/health"] = [504]
         self.responses[MCP_HEALTH] = [502, 200]
+        self.responses[HUB_HEALTH] = [502, 200]
+        self.responses[MARKETPLACE_HEALTH] = [503, 200]
         self.responses[MCP] = [503]
-        self.assert_passed(self.run_smoke(check_mcp_health=True))
+        self.assert_passed(self.run_smoke(check_mcp_health=True, check_frontend_build=True))
         for path in (
             READINESS,
             "/hub",
             "/ijupyterhub/hub/health",
             MCP_HEALTH,
+            HUB_HEALTH,
+            MARKETPLACE_HEALTH,
             MCP,
         ):
             self.assertEqual(self.requests[path], 2)
@@ -276,3 +315,133 @@ class SmokeRunnerTests(unittest.TestCase):
                 with self.subTest(media_type=media_type, result=result):
                     self.mcp_response["result"] = result
                     self.assert_failed(self.run_smoke(), MCP, "HTTP 200", f"result.{field}")
+
+    def test_docs_with_local_vendor_assets_passes(self):
+        self.serve_current_frontend_build()
+        self.bodies[DOCS] = self.bodies[DOCS].replace(b'"', b"'")
+        self.content_types[DOCS + DOCS_SCRIPT] = "Text/JavaScript; charset=utf-8"
+        self.content_types[DOCS + DOCS_THEME] = "Text/CSS; charset=utf-8"
+        self.assert_passed(self.run_smoke(check_frontend_build=True))
+        self.assertEqual(self.requests[DOCS + DOCS_THEME], 1)
+        self.assertEqual(self.requests[DOCS + DOCS_SCRIPT], 1)
+
+    def test_docs_html_fallback_fails_for_each_asset(self):
+        for asset, expected_type in (
+            (DOCS_SCRIPT, "text/javascript or application/javascript"),
+            (DOCS_THEME, "text/css"),
+        ):
+            with self.subTest(asset=asset):
+                self.serve_current_frontend_build()
+                path = DOCS + asset
+                self.bodies[path] = self.bodies[DOCS]
+                self.content_types[path] = "text/html"
+                self.assert_failed(
+                    self.run_smoke(check_frontend_build=True),
+                    path,
+                    f"expected {expected_type}",
+                    "got 'text/html'",
+                )
+
+    def test_docs_missing_content_type_fails(self):
+        self.serve_current_frontend_build()
+        del self.content_types[DOCS + DOCS_THEME]
+        self.assert_failed(
+            self.run_smoke(check_frontend_build=True),
+            DOCS + DOCS_THEME,
+            "expected text/css",
+            "got no Content-Type",
+        )
+
+    def test_docs_requires_each_asset_reference(self):
+        self.serve_current_frontend_build()
+        for body, missing in (
+            (DOCS_THEME_TAG, "docsify.min.js"),
+            (DOCS_SCRIPT_TAG, "themes/vue.css"),
+            (DOCS_THEME_TAG + b"<!--" + DOCS_SCRIPT_TAG + b"-->", "docsify.min.js"),
+            (
+                DOCS_SCRIPT_TAG + DOCS_THEME_TAG.replace(b"stylesheet", b"preload"),
+                "themes/vue.css",
+            ),
+        ):
+            with self.subTest(body=body):
+                self.bodies[DOCS] = body
+                self.assert_failed(
+                    self.run_smoke(check_frontend_build=True), DOCS, "missing", missing
+                )
+
+    def test_docs_external_asset_fails(self):
+        self.serve_current_frontend_build()
+        for reference in (b"https://cdn.example/app.js", b"//cdn.example/app.js"):
+            with self.subTest(reference=reference):
+                self.bodies[DOCS] += b"<script src='" + reference + b"'></script>"
+                self.assert_failed(
+                    self.run_smoke(check_frontend_build=True), DOCS, "external asset"
+                )
+
+    def test_docs_missing_vendor_asset_fails(self):
+        self.serve_current_frontend_build()
+        self.responses[DOCS + DOCS_SCRIPT] = [404]
+        self.assert_failed(
+            self.run_smoke(check_frontend_build=True), DOCS + DOCS_SCRIPT, "HTTP 404"
+        )
+
+    def test_docs_css_import_fails(self):
+        self.serve_current_frontend_build()
+        self.bodies[DOCS + DOCS_THEME] = b'@import url("https://cdn.example/x.css");'
+        self.assert_failed(
+            self.run_smoke(check_frontend_build=True), DOCS + DOCS_THEME, "@import"
+        )
+
+    def test_default_run_skips_frontend_build_checks_for_published_images(self):
+        self.bodies["/docs/"] = b'<script src="https://cdn.example/docsify.js"></script>'
+        self.assert_passed(self.run_smoke())
+        self.assertEqual(self.requests[HUB_HEALTH], 0)
+        self.assertEqual(self.requests[MARKETPLACE_HEALTH], 0)
+
+    def test_opted_in_run_requires_frontend_health_routes(self):
+        for path in UI_HEALTH_ROUTES:
+            with self.subTest(path=path):
+                self.serve_current_frontend_build()
+                self.missing_routes = {path}
+                self.assert_failed(
+                    self.run_smoke(check_frontend_build=True), path, "HTTP 404"
+                )
+
+    def test_opted_in_run_passes_with_frontend_health_routes(self):
+        self.serve_current_frontend_build()
+        self.assert_passed(self.run_smoke(check_frontend_build=True))
+        self.assertEqual(self.requests[HUB_HEALTH], 1)
+        self.assertEqual(self.requests[MARKETPLACE_HEALTH], 1)
+
+    def test_frontend_health_redirects_are_rejected_without_following(self):
+        self.bodies[HEALTH_REDIRECT_TARGET] = HEALTH_JSON
+        self.content_types[HEALTH_REDIRECT_TARGET] = "application/json"
+        for path in UI_HEALTH_ROUTES:
+            with self.subTest(path=path):
+                self.serve_current_frontend_build()
+                self.responses[path] = ["health redirect"]
+                self.assert_failed(
+                    self.run_smoke(check_frontend_build=True),
+                    f'{path}: expected HTTP 200 with application/json and {{"status":"ok"}}',
+                    "HTTP 302",
+                )
+                self.assertEqual(self.requests[HEALTH_REDIRECT_TARGET], 0)
+
+    def test_frontend_health_rejects_invalid_200_responses(self):
+        for path in UI_HEALTH_ROUTES:
+            for content_type, body in (
+                ("text/html", b"<html>fixture-body</html>"),
+                ("application/json", b'{"status":"fixture-body"'),
+                ("application/json", b'{"status":"fixture-body"}'),
+                ("application/json", b'{"status":"ok","extra":"fixture-body"}'),
+            ):
+                with self.subTest(path=path, content_type=content_type, body=body):
+                    self.serve_current_frontend_build()
+                    self.bodies[path] = body
+                    self.content_types[path] = content_type
+                    result = self.run_smoke(check_frontend_build=True)
+                    self.assert_failed(
+                        result,
+                        f'{path}: expected HTTP 200 with application/json and {{"status":"ok"}}',
+                    )
+                    self.assertNotIn("fixture-body", result.stderr)

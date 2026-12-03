@@ -8,6 +8,8 @@
 #
 # NETWORK overrides the Compose network (default: ihub_internal_network).
 # Set CHECK_MCP_HEALTH=1 to require the MCP /health endpoint.
+# Set CHECK_FRONTEND_BUILD=1 to require the UI health endpoints and a docs
+# page that loads only vendored assets (current builds, not older releases).
 # Set NON_ROOT_CONTAINERS to a space-separated list of containers that must
 # have non-zero numeric UIDs (for example, 'ihub-server ihub-mcp').
 set -euo pipefail
@@ -35,6 +37,7 @@ docker run --rm \
   --env BASE_URL \
   --env READY_TIMEOUT_SECONDS \
   --env CHECK_MCP_HEALTH \
+  --env CHECK_FRONTEND_BUILD \
   "$PYTHON_IMAGE" python /checks.py || failures=$((failures + 1))
 
 exit $((failures > 0))

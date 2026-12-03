@@ -104,6 +104,20 @@ class ComposePublicURLTests(unittest.TestCase):
             "http://localhost:8100/health", local["mcp"]["healthcheck"]["test"][-1]
         )
 
+    def test_frontend_healthchecks_require_local_build_overlay(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            published = self.resolve(Path(directory), {"IHUB_VERSION": "0.118.2"})
+            local = self.resolve(
+                Path(directory),
+                {"IHUB_VERSION": "local"},
+                overlay="docker-compose.ghcr.build.yml",
+            )
+
+        for service, route in (("ui", ":3000/hub/health"), ("marketplace", ":3001/health")):
+            with self.subTest(service=service):
+                self.assertNotIn("healthcheck", published[service])
+                self.assertIn(route, local[service]["healthcheck"]["test"][-1])
+
     def test_mcp_healthchecks_ignore_proxy_environment(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
