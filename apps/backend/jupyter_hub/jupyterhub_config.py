@@ -112,7 +112,8 @@ c.DockerSpawner.debug = True
 c.JupyterHub.cookie_secret_file = "/data/jupyterhub_cookie_secret"
 c.JupyterHub.db_url = "sqlite:////data/jupyterhub.sqlite"
 # The default PID file is in the working directory, which is not writable by the
-# image's non-root user.
+# image's non-root user. When using readOnlyRootFilesystem in Kubernetes, ensure
+# /tmp is backed by a writable mount (e.g., emptyDir/tmpfs).
 c.ConfigurableHTTPProxy.pid_file = "/tmp/jupyterhub-proxy.pid"
 
 
