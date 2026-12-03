@@ -10,8 +10,8 @@
 # Set CHECK_MCP_HEALTH=1 to require the MCP /health endpoint.
 # Set CHECK_FRONTEND_BUILD=1 to require the UI health endpoints and a docs
 # page that loads only vendored assets (current builds, not older releases).
-# Set NON_ROOT_CONTAINERS to a space-separated list of containers that must
-# have non-zero numeric UIDs (for example, 'ihub-server ihub-mcp').
+# Set NON_ROOT_CONTAINERS to a space-separated list of containers whose images
+# must have non-zero numeric UIDs (for example, 'ihub-server ihub-mcp').
 set -euo pipefail
 
 SMOKE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,16 +20,26 @@ PYTHON_IMAGE="python:3.12-bookworm"
 NON_ROOT_CONTAINERS="${NON_ROOT_CONTAINERS:-}"
 failures=0
 
-# Kubernetes runAsNonRoot accepts only a numeric, non-zero image user.
+# Kubernetes runAsNonRoot accepts only a numeric, non-zero image user. Check
+# the image, not the container: Compose runs ihub-jupyterhub as root on purpose.
 for container in $NON_ROOT_CONTAINERS; do
-  user="$(docker inspect --format '{{.Config.User}}' "$container")"
+  image="$(docker inspect --format '{{.Image}}' "$container")"
+  user="$(docker image inspect --format '{{.Config.User}}' "$image")"
   if [[ "$user" =~ ^[1-9][0-9]*(:[0-9]+)?$ ]]; then
-    echo "ok    $container runs as user $user"
+    echo "ok    $container image runs as user $user"
   else
-    echo "FAIL  $container user must be a non-zero numeric UID, got '${user:-root}'"
+    echo "FAIL  $container image user must be a non-zero numeric UID, got '${user:-root}'"
     failures=$((failures + 1))
   fi
 done
+
+# DockerSpawner needs the host Docker socket to start notebook servers.
+if docker exec ihub-jupyterhub python3 -c 'import docker; docker.from_env().ping()'; then
+  echo "ok    ihub-jupyterhub can reach the Docker API"
+else
+  echo "FAIL  ihub-jupyterhub cannot reach the Docker API"
+  failures=$((failures + 1))
+fi
 
 docker run --rm \
   --network "$NETWORK" \

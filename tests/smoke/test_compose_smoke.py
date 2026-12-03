@@ -7,27 +7,51 @@ import unittest
 from pathlib import Path
 
 WRAPPER = Path(__file__).with_name("compose_smoke.sh")
-CI_CONTAINERS = ("ihub-server", "ihub-mcp", "ihub-ui", "ihub-marketplace", "ihub-docs")
+CI_CONTAINERS = (
+    "ihub-server",
+    "ihub-mcp",
+    "ihub-ui",
+    "ihub-marketplace",
+    "ihub-docs",
+    "ihub-jupyterhub",
+)
 CI_ENV = {
     "CHECK_MCP_HEALTH": "1",
     "CHECK_FRONTEND_BUILD": "1",
     "NON_ROOT_CONTAINERS": " ".join(CI_CONTAINERS),
 }
 INSPECT_CALLS = [
-    f"inspect --format {{{{.Config.User}}}} {container}" for container in CI_CONTAINERS
+    call
+    for container in CI_CONTAINERS
+    for call in (
+        f"inspect --format {{{{.Image}}}} {container}",
+        f"image inspect --format {{{{.Config.User}}}} sha256:{container}",
+    )
 ]
+DOCKER_API_CALL = (
+    "exec ihub-jupyterhub python3 -c import docker; docker.from_env().ping()"
+)
 
+# Containers resolve to "sha256:<name>" images; only image users are reported,
+# because Compose may override the user of a running container.
 DOCKER_STUB = """#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "$DOCKER_CALL_LOG"
 case "$1" in
   inspect)
-    case "$4" in
-      ihub-server) printf '%s\\n' "$SERVER_UID" ;;
-      ihub-mcp|ihub-ui|ihub-marketplace) printf '%s\\n' '1001:1001' ;;
-      ihub-docs) printf '%s\\n' '101' ;;
+    printf 'sha256:%s\\n' "$4"
+    ;;
+  image)
+    case "$5" in
+      sha256:ihub-server) printf '%s\\n' "$SERVER_UID" ;;
+      sha256:ihub-mcp|sha256:ihub-jupyterhub) printf '%s\\n' '1000:100' ;;
+      sha256:ihub-ui|sha256:ihub-marketplace) printf '%s\\n' '1001:1001' ;;
+      sha256:ihub-docs) printf '%s\\n' '101' ;;
       *) exit 2 ;;
     esac
+    ;;
+  exec)
+    [ "$DOCKER_API_REACHABLE" = 1 ]
     ;;
   run)
     printf '%s\\n' "CHECK_MCP_HEALTH=${CHECK_MCP_HEALTH-}" >> "$DOCKER_CALL_LOG"
@@ -40,7 +64,7 @@ esac
 
 
 class ComposeSmokeTests(unittest.TestCase):
-    def run_smoke(self, *, ci=False, server_uid="1000"):
+    def run_smoke(self, *, ci=False, server_uid="1000", docker_api_reachable=True):
         with tempfile.TemporaryDirectory() as directory:
             docker = Path(directory) / "docker"
             docker.write_text(DOCKER_STUB, encoding="utf-8")
@@ -55,6 +79,7 @@ class ComposeSmokeTests(unittest.TestCase):
                 PATH=f"{directory}{os.pathsep}{env['PATH']}",
                 DOCKER_CALL_LOG=str(call_log),
                 SERVER_UID=server_uid,
+                DOCKER_API_REACHABLE="1" if docker_api_reachable else "0",
             )
             result = subprocess.run(
                 [str(WRAPPER)],
@@ -69,28 +94,37 @@ class ComposeSmokeTests(unittest.TestCase):
     def test_default_run_skips_uid_checks(self):
         result, calls = self.run_smoke()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(len(calls), 3, calls)
-        self.assertTrue(calls[0].startswith("run --rm "), calls)
-        self.assertEqual(calls[1:], ["CHECK_MCP_HEALTH=", "CHECK_FRONTEND_BUILD="])
+        self.assertEqual(calls[0], DOCKER_API_CALL)
+        self.assertTrue(calls[1].startswith("run --rm "), calls)
+        self.assertEqual(calls[2:], ["CHECK_MCP_HEALTH=", "CHECK_FRONTEND_BUILD="])
 
-    def test_ci_run_inspects_every_container_and_forwards_build_flags(self):
+    def test_ci_run_inspects_every_image_and_forwards_build_flags(self):
         result, calls = self.run_smoke(ci=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         inspected = len(INSPECT_CALLS)
         self.assertEqual(calls[:inspected], INSPECT_CALLS)
-        run_call = calls[inspected]
+        self.assertEqual(calls[inspected], DOCKER_API_CALL)
+        run_call = calls[inspected + 1]
         self.assertTrue(run_call.startswith("run --rm "), calls)
         self.assertIn("--env CHECK_MCP_HEALTH", run_call)
         self.assertIn("--env CHECK_FRONTEND_BUILD", run_call)
         self.assertEqual(
-            calls[inspected + 1 :], ["CHECK_MCP_HEALTH=1", "CHECK_FRONTEND_BUILD=1"]
+            calls[inspected + 2 :], ["CHECK_MCP_HEALTH=1", "CHECK_FRONTEND_BUILD=1"]
         )
+        self.assertIn("ok    ihub-jupyterhub image runs as user 1000:100", result.stdout)
 
     def test_root_uid_fails_even_when_http_checks_pass(self):
         result, calls = self.run_smoke(ci=True, server_uid="0")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(calls[: len(INSPECT_CALLS)], INSPECT_CALLS)
         self.assertIn(
-            "FAIL  ihub-server user must be a non-zero numeric UID", result.stdout
+            "FAIL  ihub-server image user must be a non-zero numeric UID",
+            result.stdout,
         )
+        self.assertIn("all smoke checks passed", result.stdout)
+
+    def test_unreachable_docker_api_fails_even_when_http_checks_pass(self):
+        result, _calls = self.run_smoke(docker_api_reachable=False)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAIL  ihub-jupyterhub cannot reach the Docker API", result.stdout)
         self.assertIn("all smoke checks passed", result.stdout)

@@ -194,6 +194,9 @@ services:
         JUPYTERHUB_VERSION: 5.4.2
     restart: always
     container_name: ihub-jupyterhub
+    # The image runs as 1000:100 for Kubernetes. DockerSpawner needs the host
+    # Docker socket, which is root-equivalent anyway, so Compose runs it as root.
+    user: "0:0"
     networks:
       - internal
     volumes:
