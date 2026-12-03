@@ -122,8 +122,25 @@ class LifecycleIngestService:
         identities: list[LifecycleMessageIdentity],
         error_message: str,
     ) -> None:
-        for identity in identities:
-            self._record_ingest_error(identity, error_message)
+        if not identities:
+            return
+        try:
+            with self._session_factory() as session:
+                received_at = datetime.now(UTC)
+                for identity in identities:
+                    lifecycle_repository.record_ingest_error(
+                        session,
+                        identity,
+                        error_message,
+                        received_at,
+                    )
+        except Exception:  # noqa: BLE001
+            _log.exception(
+                "Failed to record lifecycle ingest health. broker_id=%s message_id=%s source=%s",
+                identities[0].broker_id,
+                identities[0].message_id,
+                identities[0].hierarchy,
+            )
 
     def _record_ingest_error(
         self,
