@@ -17,6 +17,11 @@ MCP = "/ihub_mcp/mcp"
 MCP_HEALTH = "/ihub_mcp/health"
 HUB_HEALTH = "/hub/health"
 MARKETPLACE_HEALTH = "/health"
+DOCS = "/docs/"
+DOCS_SCRIPT = "vendor/docsify/9.8.7/docsify.min.js"
+DOCS_THEME = "vendor/docsify/9.8.7/themes/vue.css"
+DOCS_SCRIPT_TAG = f'<script src="{DOCS_SCRIPT}"></script>'.encode()
+DOCS_THEME_TAG = f'<link rel="stylesheet" href="{DOCS_THEME}">'.encode()
 # Published images that predate these routes answer 404.
 BUILD_ONLY_ROUTES = (MCP_HEALTH, HUB_HEALTH, MARKETPLACE_HEALTH)
 
@@ -26,6 +31,7 @@ class SmokeRunnerTests(unittest.TestCase):
         self.requests = Counter()
         self.responses = {}
         self.bodies = {}
+        self.content_types = {}
         self.missing_routes = set(BUILD_ONLY_ROUTES)
         self.hub_destination = "/hub/project"
         self.hold_response = Event()
@@ -86,7 +92,9 @@ class SmokeRunnerTests(unittest.TestCase):
                     else:
                         self.reply(200)
                 else:
-                    self.reply(200, fixture.bodies.get(self.path, b""))
+                    content_type = fixture.content_types.get(self.path)
+                    headers = (("Content-Type", content_type),) if content_type else ()
+                    self.reply(200, fixture.bodies.get(self.path, b""), headers=headers)
 
             def do_POST(self):
                 fixture.requests[self.path] += 1
@@ -143,6 +151,12 @@ class SmokeRunnerTests(unittest.TestCase):
 
     def serve_current_frontend_build(self):
         self.missing_routes -= {HUB_HEALTH, MARKETPLACE_HEALTH}
+        self.bodies[DOCS] = b"<!doctype html>" + DOCS_THEME_TAG + DOCS_SCRIPT_TAG
+        self.content_types[DOCS] = "text/html"
+        self.bodies[DOCS + DOCS_SCRIPT] = b"window.Docsify = {};"
+        self.bodies[DOCS + DOCS_THEME] = b"body { color: black; }"
+        self.content_types[DOCS + DOCS_SCRIPT] = "application/javascript"
+        self.content_types[DOCS + DOCS_THEME] = "text/css"
 
     def assert_passed(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -154,6 +168,7 @@ class SmokeRunnerTests(unittest.TestCase):
             self.assertIn(message, result.stderr)
 
     def test_delayed_services_each_get_their_own_window(self):
+        self.serve_current_frontend_build()
         self.responses[READINESS] = [503]
         self.responses["/hub"] = [502]
         self.responses["/ijupyterhub/hub/health"] = [504]
@@ -295,37 +310,78 @@ class SmokeRunnerTests(unittest.TestCase):
 
     def test_docs_with_local_vendor_assets_passes(self):
         self.serve_current_frontend_build()
-        self.bodies["/docs/"] = (
-            b'<link href="vendor/theme.css"><script src="vendor/app.js"></script>'
-        )
-        self.bodies["/docs/vendor/theme.css"] = b"body { color: black; }"
+        self.bodies[DOCS] = self.bodies[DOCS].replace(b'"', b"'")
+        self.content_types[DOCS + DOCS_SCRIPT] = "Text/JavaScript; charset=utf-8"
+        self.content_types[DOCS + DOCS_THEME] = "Text/CSS; charset=utf-8"
         self.assert_passed(self.run_smoke(check_frontend_build=True))
-        self.assertEqual(self.requests["/docs/vendor/theme.css"], 1)
-        self.assertEqual(self.requests["/docs/vendor/app.js"], 1)
+        self.assertEqual(self.requests[DOCS + DOCS_THEME], 1)
+        self.assertEqual(self.requests[DOCS + DOCS_SCRIPT], 1)
+
+    def test_docs_html_fallback_fails_for_each_asset(self):
+        for asset, expected_type in (
+            (DOCS_SCRIPT, "text/javascript or application/javascript"),
+            (DOCS_THEME, "text/css"),
+        ):
+            with self.subTest(asset=asset):
+                self.serve_current_frontend_build()
+                path = DOCS + asset
+                self.bodies[path] = self.bodies[DOCS]
+                self.content_types[path] = "text/html"
+                self.assert_failed(
+                    self.run_smoke(check_frontend_build=True),
+                    path,
+                    f"expected {expected_type}",
+                    "got 'text/html'",
+                )
+
+    def test_docs_missing_content_type_fails(self):
+        self.serve_current_frontend_build()
+        del self.content_types[DOCS + DOCS_THEME]
+        self.assert_failed(
+            self.run_smoke(check_frontend_build=True),
+            DOCS + DOCS_THEME,
+            "expected text/css",
+            "got no Content-Type",
+        )
+
+    def test_docs_requires_each_asset_reference(self):
+        self.serve_current_frontend_build()
+        for body, missing in (
+            (DOCS_THEME_TAG, "docsify.min.js"),
+            (DOCS_SCRIPT_TAG, "themes/vue.css"),
+            (DOCS_THEME_TAG + b"<!--" + DOCS_SCRIPT_TAG + b"-->", "docsify.min.js"),
+            (
+                DOCS_SCRIPT_TAG + DOCS_THEME_TAG.replace(b"stylesheet", b"preload"),
+                "themes/vue.css",
+            ),
+        ):
+            with self.subTest(body=body):
+                self.bodies[DOCS] = body
+                self.assert_failed(
+                    self.run_smoke(check_frontend_build=True), DOCS, "missing", missing
+                )
 
     def test_docs_external_asset_fails(self):
         self.serve_current_frontend_build()
         for reference in (b"https://cdn.example/app.js", b"//cdn.example/app.js"):
             with self.subTest(reference=reference):
-                self.bodies["/docs/"] = b'<script src="' + reference + b'"></script>'
+                self.bodies[DOCS] += b"<script src='" + reference + b"'></script>"
                 self.assert_failed(
-                    self.run_smoke(check_frontend_build=True), "/docs/", "external asset"
+                    self.run_smoke(check_frontend_build=True), DOCS, "external asset"
                 )
 
     def test_docs_missing_vendor_asset_fails(self):
         self.serve_current_frontend_build()
-        self.bodies["/docs/"] = b'<script src="vendor/app.js"></script>'
-        self.responses["/docs/vendor/app.js"] = [404]
+        self.responses[DOCS + DOCS_SCRIPT] = [404]
         self.assert_failed(
-            self.run_smoke(check_frontend_build=True), "/docs/vendor/app.js", "HTTP 404"
+            self.run_smoke(check_frontend_build=True), DOCS + DOCS_SCRIPT, "HTTP 404"
         )
 
     def test_docs_css_import_fails(self):
         self.serve_current_frontend_build()
-        self.bodies["/docs/"] = b'<link href="vendor/theme.css">'
-        self.bodies["/docs/vendor/theme.css"] = b'@import url("https://cdn.example/x.css");'
+        self.bodies[DOCS + DOCS_THEME] = b'@import url("https://cdn.example/x.css");'
         self.assert_failed(
-            self.run_smoke(check_frontend_build=True), "/docs/vendor/theme.css", "@import"
+            self.run_smoke(check_frontend_build=True), DOCS + DOCS_THEME, "@import"
         )
 
     def test_default_run_skips_frontend_build_checks_for_published_images(self):

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
@@ -30,8 +31,43 @@ MCP_REQUEST = {
 # Air-gapped clusters cannot reach a CDN, so the docs page must load only
 # assets vendored next to it.
 DOCS_PATH = "/docs/"
-DOCS_EXTERNAL_ASSET = re.compile(r'(?:src|href)="(?:https?:)?//')
-DOCS_VENDOR_ASSET = re.compile(r'(?:src|href)="(vendor/[^"]+)"')
+DOCS_EXTERNAL_ASSET = re.compile(r"(?:https?:)?//", re.IGNORECASE)
+DOCS_REQUIRED_ASSETS = {
+    "script": "docsify.min.js",
+    "stylesheet": "themes/vue.css",
+}
+DOCS_MEDIA_TYPES = {
+    "script": ("text/javascript", "application/javascript"),
+    "stylesheet": ("text/css",),
+}
+
+
+class DocsAssetParser(HTMLParser):
+    """Collect external and vendored src and href references from HTML tags."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.external_count = 0
+        self.vendor_assets: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        rel = (attributes.get("rel") or "").lower().split()
+        for name in ("src", "href"):
+            reference = (attributes.get(name) or "").strip()
+            if DOCS_EXTERNAL_ASSET.match(reference):
+                self.external_count += 1
+                continue
+            asset = reference.removeprefix(DOCS_PATH).removeprefix("./")
+            if not asset.startswith("vendor/"):
+                continue
+
+            kind = ""
+            if tag == "script" and name == "src":
+                kind = "script"
+            elif tag == "link" and name == "href" and "stylesheet" in rel:
+                kind = "stylesheet"
+            self.vendor_assets.append((asset, kind))
 
 
 class SmokeCheckFailed(RuntimeError):
@@ -179,22 +215,46 @@ def validate_mcp_response(body: Path, content_type: str) -> None:
 
 
 def check_docs_assets(base_url: str, directory: Path) -> None:
-    """Require the docs page to load only local vendored assets."""
+    """Require the vendored Docsify references and validate their downloads."""
     page_file = directory / "docs-page"
     check(base_url, DOCS_PATH, output=str(page_file))
-    page = page_file.read_text(encoding="utf-8", errors="replace")
-    external = DOCS_EXTERNAL_ASSET.findall(page)
-    if external:
+    parser = DocsAssetParser()
+    parser.feed(page_file.read_text(encoding="utf-8", errors="replace"))
+    parser.close()
+    if parser.external_count:
         raise SmokeCheckFailed(
-            f"{DOCS_PATH}: {len(external)} external asset reference(s)"
+            f"{DOCS_PATH}: {parser.external_count} external asset reference(s)"
         )
-    for asset in DOCS_VENDOR_ASSET.findall(page):
+
+    for kind, filename in DOCS_REQUIRED_ASSETS.items():
+        pattern = re.compile(rf"vendor/docsify/[^/]+/{re.escape(filename)}")
+        if not any(
+            asset_kind == kind and pattern.fullmatch(urlsplit(asset).path)
+            for asset, asset_kind in parser.vendor_assets
+        ):
+            raise SmokeCheckFailed(
+                f"{DOCS_PATH}: missing {kind} reference to vendor/docsify/<version>/{filename}"
+            )
+
+    for asset, kind in parser.vendor_assets:
+        path = f"{DOCS_PATH}{asset}"
+        suffix = Path(urlsplit(asset).path).suffix
         asset_file = directory / "docs-asset"
-        check(base_url, f"{DOCS_PATH}{asset}", output=str(asset_file))
-        if asset.endswith(".css") and "@import" in asset_file.read_text(
+        content_type = check(base_url, path, output=str(asset_file))
+        if not kind:
+            kind = {".css": "stylesheet", ".js": "script"}.get(suffix, "")
+        expected_types = DOCS_MEDIA_TYPES.get(kind)
+        media_type = content_type.partition(";")[0].strip().lower()
+        if expected_types and media_type not in expected_types:
+            received = repr(content_type) if content_type else "no Content-Type"
+            raise SmokeCheckFailed(
+                f"{path}: expected {' or '.join(expected_types)}, got {received}"
+            )
+        is_stylesheet = kind == "stylesheet" or suffix == ".css"
+        if is_stylesheet and "@import" in asset_file.read_text(
             encoding="utf-8", errors="replace"
         ):
-            raise SmokeCheckFailed(f"{DOCS_PATH}{asset}: CSS uses @import")
+            raise SmokeCheckFailed(f"{path}: CSS uses @import")
 
 
 def run_checks(
