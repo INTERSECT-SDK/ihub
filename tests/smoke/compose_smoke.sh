@@ -12,12 +12,15 @@
 # page that loads only vendored assets (current builds, not older releases).
 # Set NON_ROOT_CONTAINERS to a space-separated list of containers whose images
 # must have non-zero numeric UIDs (for example, 'ihub-server ihub-mcp').
+# Set CHECK_JUPYTERHUB_DOCKER_API=1 to require that ihub-jupyterhub can reach
+# the Docker API that DockerSpawner uses to start notebook servers.
 set -euo pipefail
 
 SMOKE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NETWORK="${NETWORK:-ihub_internal_network}"
 PYTHON_IMAGE="python:3.12-bookworm"
 NON_ROOT_CONTAINERS="${NON_ROOT_CONTAINERS:-}"
+CHECK_JUPYTERHUB_DOCKER_API="${CHECK_JUPYTERHUB_DOCKER_API:-}"
 failures=0
 
 # Kubernetes runAsNonRoot accepts only a numeric, non-zero image user. Check
@@ -33,12 +36,15 @@ for container in $NON_ROOT_CONTAINERS; do
   fi
 done
 
-# DockerSpawner needs the host Docker socket to start notebook servers.
-if docker exec ihub-jupyterhub python3 -c 'import docker; docker.from_env().ping()'; then
-  echo "ok    ihub-jupyterhub can reach the Docker API"
-else
-  echo "FAIL  ihub-jupyterhub cannot reach the Docker API"
-  failures=$((failures + 1))
+# DockerSpawner needs the host Docker socket to start notebook servers. The
+# client timeout bounds a stalled daemon without relying on a host timeout(1).
+if [[ "$CHECK_JUPYTERHUB_DOCKER_API" == 1 ]]; then
+  if docker exec ihub-jupyterhub python3 -c 'import docker; docker.from_env(timeout=10).ping()'; then
+    echo "ok    ihub-jupyterhub can reach the Docker API"
+  else
+    echo "FAIL  ihub-jupyterhub cannot reach the Docker API"
+    failures=$((failures + 1))
+  fi
 fi
 
 docker run --rm \

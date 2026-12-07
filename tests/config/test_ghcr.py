@@ -113,7 +113,10 @@ class ComposePublicURLTests(unittest.TestCase):
                 overlay="docker-compose.ghcr.build.yml",
             )
 
-        for service, route in (("ui", ":3000/hub/health"), ("marketplace", ":3001/health")):
+        for service, route in (
+            ("ui", ":3000/hub/health"),
+            ("marketplace", ":3001/health"),
+        ):
             with self.subTest(service=service):
                 self.assertNotIn("healthcheck", published[service])
                 self.assertIn(route, local[service]["healthcheck"]["test"][-1])
@@ -325,6 +328,23 @@ class ComposePublicURLTests(unittest.TestCase):
                                     services[service]["environment"][variable],
                                     overrides[variable],
                                 )
+
+    def test_jupyterhub_runs_as_root_for_docker_spawner(self) -> None:
+        # The image defaults to 1000:100 for Kubernetes; Compose must override it
+        # so DockerSpawner can use the host Docker socket.
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            tls = {
+                "NGINX_SERVER_NAME": "ihub.example.test",
+                "TLS_CERT_FILE": str(directory / "cert.pem"),
+                "TLS_KEY_FILE": str(directory / "private.key"),
+            }
+            for compose in COMPOSE_VARIANTS:
+                with self.subTest(compose=compose):
+                    services = self.resolve(
+                        directory, tls, example=True, compose=compose
+                    )
+                    self.assertEqual(services["ihub-jupyterhub"].get("user"), "0:0")
 
     def test_existing_development_variants_resolve(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

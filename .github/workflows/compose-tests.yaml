@@ -34,6 +34,11 @@ jobs:
       - name: Build iHub images from this commit
         run: $COMPOSE build
 
+      # Compose runs JupyterHub as root for DockerSpawner, so check the image user
+      # separately, the way Kubernetes runs it (non-root, read-only root fs).
+      - name: JupyterHub starts as its non-root image user
+        run: tests/smoke/jupyterhub_nonroot.sh "ghcr.io/intersect-sdk/ihub-jupyterhub:$IHUB_VERSION"
+
       - name: Start the stack
         run: $COMPOSE up --detach --wait --wait-timeout 600
 
@@ -41,6 +46,7 @@ jobs:
         env:
           CHECK_MCP_HEALTH: "1"
           CHECK_FRONTEND_BUILD: "1"
+          CHECK_JUPYTERHUB_DOCKER_API: "1"
           NON_ROOT_CONTAINERS: "ihub-server ihub-mcp ihub-ui ihub-marketplace ihub-docs ihub-jupyterhub"
         run: tests/smoke/compose_smoke.sh
 

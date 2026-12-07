@@ -18,6 +18,7 @@ CI_CONTAINERS = (
 CI_ENV = {
     "CHECK_MCP_HEALTH": "1",
     "CHECK_FRONTEND_BUILD": "1",
+    "CHECK_JUPYTERHUB_DOCKER_API": "1",
     "NON_ROOT_CONTAINERS": " ".join(CI_CONTAINERS),
 }
 INSPECT_CALLS = [
@@ -29,7 +30,7 @@ INSPECT_CALLS = [
     )
 ]
 DOCKER_API_CALL = (
-    "exec ihub-jupyterhub python3 -c import docker; docker.from_env().ping()"
+    "exec ihub-jupyterhub python3 -c import docker; docker.from_env(timeout=10).ping()"
 )
 
 # Containers resolve to "sha256:<name>" images; only image users are reported,
@@ -91,12 +92,12 @@ class ComposeSmokeTests(unittest.TestCase):
             )
             return result, call_log.read_text(encoding="utf-8").splitlines()
 
-    def test_default_run_skips_uid_checks(self):
+    def test_default_run_skips_opt_in_checks(self):
         result, calls = self.run_smoke()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(calls[0], DOCKER_API_CALL)
-        self.assertTrue(calls[1].startswith("run --rm "), calls)
-        self.assertEqual(calls[2:], ["CHECK_MCP_HEALTH=", "CHECK_FRONTEND_BUILD="])
+        self.assertEqual(len(calls), 3, calls)
+        self.assertTrue(calls[0].startswith("run --rm "), calls)
+        self.assertEqual(calls[1:], ["CHECK_MCP_HEALTH=", "CHECK_FRONTEND_BUILD="])
 
     def test_ci_run_inspects_every_image_and_forwards_build_flags(self):
         result, calls = self.run_smoke(ci=True)
@@ -111,7 +112,9 @@ class ComposeSmokeTests(unittest.TestCase):
         self.assertEqual(
             calls[inspected + 2 :], ["CHECK_MCP_HEALTH=1", "CHECK_FRONTEND_BUILD=1"]
         )
-        self.assertIn("ok    ihub-jupyterhub image runs as user 1000:100", result.stdout)
+        self.assertIn(
+            "ok    ihub-jupyterhub image runs as user 1000:100", result.stdout
+        )
 
     def test_root_uid_fails_even_when_http_checks_pass(self):
         result, calls = self.run_smoke(ci=True, server_uid="0")
@@ -124,7 +127,9 @@ class ComposeSmokeTests(unittest.TestCase):
         self.assertIn("all smoke checks passed", result.stdout)
 
     def test_unreachable_docker_api_fails_even_when_http_checks_pass(self):
-        result, _calls = self.run_smoke(docker_api_reachable=False)
+        result, _calls = self.run_smoke(ci=True, docker_api_reachable=False)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("FAIL  ihub-jupyterhub cannot reach the Docker API", result.stdout)
+        self.assertIn(
+            "FAIL  ihub-jupyterhub cannot reach the Docker API", result.stdout
+        )
         self.assertIn("all smoke checks passed", result.stdout)
