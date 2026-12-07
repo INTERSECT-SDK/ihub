@@ -20,36 +20,59 @@ CI_ENV = {
     "CHECK_FRONTEND_BUILD": "1",
     "CHECK_JUPYTERHUB_DOCKER_API": "1",
     "NON_ROOT_CONTAINERS": " ".join(CI_CONTAINERS),
+    "ROOT_OVERRIDE_CONTAINERS": "ihub-jupyterhub",
 }
-INSPECT_CALLS = [
-    call
-    for container in CI_CONTAINERS
-    for call in (
-        f"inspect --format {{{{.Image}}}} {container}",
-        f"image inspect --format {{{{.Config.User}}}} sha256:{container}",
-    )
-]
+
+
+def inspect_calls(root_override=("ihub-jupyterhub",)):
+    """Docker calls the wrapper makes to check image and container users."""
+    calls = []
+    for container in CI_CONTAINERS:
+        calls += [
+            f"inspect --format {{{{.Image}}}} {container}",
+            f"image inspect --format {{{{.Config.User}}}} sha256:{container}",
+        ]
+        if container not in root_override:
+            calls.append(f"inspect --format {{{{.Config.User}}}} {container}")
+    return calls
+
+
+INSPECT_CALLS = inspect_calls()
 DOCKER_API_CALL = (
     "exec ihub-jupyterhub python3 -c import docker; docker.from_env(timeout=10).ping()"
 )
 
-# Containers resolve to "sha256:<name>" images; only image users are reported,
-# because Compose may override the user of a running container.
+# Containers resolve to "sha256:<name>" images. Compose runs ihub-jupyterhub
+# as root, and SERVER_CONTAINER_USER stands in for a Compose user: override on
+# ihub-server; other containers run as their image user.
 DOCKER_STUB = """#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "$DOCKER_CALL_LOG"
+image_user() {
+  case "$1" in
+    ihub-server) printf '%s\\n' "$SERVER_UID" ;;
+    ihub-mcp|ihub-jupyterhub) printf '%s\\n' '1000:100' ;;
+    ihub-ui|ihub-marketplace) printf '%s\\n' '1001:1001' ;;
+    ihub-docs) printf '%s\\n' '101' ;;
+    *) exit 2 ;;
+  esac
+}
 case "$1" in
   inspect)
-    printf 'sha256:%s\\n' "$4"
-    ;;
-  image)
-    case "$5" in
-      sha256:ihub-server) printf '%s\\n' "$SERVER_UID" ;;
-      sha256:ihub-mcp|sha256:ihub-jupyterhub) printf '%s\\n' '1000:100' ;;
-      sha256:ihub-ui|sha256:ihub-marketplace) printf '%s\\n' '1001:1001' ;;
-      sha256:ihub-docs) printf '%s\\n' '101' ;;
+    case "$3" in
+      '{{.Image}}') printf 'sha256:%s\\n' "$4" ;;
+      '{{.Config.User}}')
+        case "$4" in
+          ihub-jupyterhub) printf '%s\\n' '0:0' ;;
+          ihub-server) printf '%s\\n' "$SERVER_CONTAINER_USER" ;;
+          *) image_user "$4" ;;
+        esac
+        ;;
       *) exit 2 ;;
     esac
+    ;;
+  image)
+    image_user "${5#sha256:}"
     ;;
   exec)
     [ "$DOCKER_API_REACHABLE" = 1 ]
@@ -65,7 +88,15 @@ esac
 
 
 class ComposeSmokeTests(unittest.TestCase):
-    def run_smoke(self, *, ci=False, server_uid="1000", docker_api_reachable=True):
+    def run_smoke(
+        self,
+        *,
+        ci=False,
+        server_uid="1000",
+        server_container_user=None,
+        docker_api_reachable=True,
+        env_overrides=None,
+    ):
         with tempfile.TemporaryDirectory() as directory:
             docker = Path(directory) / "docker"
             docker.write_text(DOCKER_STUB, encoding="utf-8")
@@ -76,10 +107,16 @@ class ComposeSmokeTests(unittest.TestCase):
                 env.pop(name, None)
             if ci:
                 env.update(CI_ENV)
+            env.update(env_overrides or {})
             env.update(
                 PATH=f"{directory}{os.pathsep}{env['PATH']}",
                 DOCKER_CALL_LOG=str(call_log),
                 SERVER_UID=server_uid,
+                SERVER_CONTAINER_USER=(
+                    server_uid
+                    if server_container_user is None
+                    else server_container_user
+                ),
                 DOCKER_API_REACHABLE="1" if docker_api_reachable else "0",
             )
             result = subprocess.run(
@@ -115,6 +152,10 @@ class ComposeSmokeTests(unittest.TestCase):
         self.assertIn(
             "ok    ihub-jupyterhub image runs as user 1000:100", result.stdout
         )
+        self.assertIn(
+            "skip  ihub-jupyterhub container runs as root by design", result.stdout
+        )
+        self.assertIn("ok    ihub-server container runs as user 1000", result.stdout)
 
     def test_root_uid_fails_even_when_http_checks_pass(self):
         result, calls = self.run_smoke(ci=True, server_uid="0")
@@ -133,3 +174,27 @@ class ComposeSmokeTests(unittest.TestCase):
             "FAIL  ihub-jupyterhub cannot reach the Docker API", result.stdout
         )
         self.assertIn("all smoke checks passed", result.stdout)
+
+    def test_root_container_override_fails_even_when_image_is_non_root(self):
+        result, calls = self.run_smoke(ci=True, server_container_user="0:0")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(calls[: len(INSPECT_CALLS)], INSPECT_CALLS)
+        self.assertIn("ok    ihub-server image runs as user 1000", result.stdout)
+        self.assertIn(
+            "FAIL  ihub-server container must run as a non-zero numeric UID, "
+            "got '0:0'",
+            result.stdout,
+        )
+
+    def test_root_jupyterhub_container_fails_without_override(self):
+        result, calls = self.run_smoke(
+            ci=True, env_overrides={"ROOT_OVERRIDE_CONTAINERS": ""}
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        expected = inspect_calls(root_override=())
+        self.assertEqual(calls[: len(expected)], expected)
+        self.assertIn(
+            "FAIL  ihub-jupyterhub container must run as a non-zero numeric UID, "
+            "got '0:0'",
+            result.stdout,
+        )

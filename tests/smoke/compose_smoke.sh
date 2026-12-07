@@ -12,6 +12,9 @@
 # page that loads only vendored assets (current builds, not older releases).
 # Set NON_ROOT_CONTAINERS to a space-separated list of containers whose images
 # must have non-zero numeric UIDs (for example, 'ihub-server ihub-mcp').
+# Each listed container must also run as that kind of user, unless it is in
+# ROOT_OVERRIDE_CONTAINERS, a space-separated list of containers that Compose
+# runs as root on purpose (for example, 'ihub-jupyterhub').
 # Set CHECK_JUPYTERHUB_DOCKER_API=1 to require that ihub-jupyterhub can reach
 # the Docker API that DockerSpawner uses to start notebook servers.
 set -euo pipefail
@@ -20,18 +23,34 @@ SMOKE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NETWORK="${NETWORK:-ihub_internal_network}"
 PYTHON_IMAGE="python:3.12-bookworm"
 NON_ROOT_CONTAINERS="${NON_ROOT_CONTAINERS:-}"
+ROOT_OVERRIDE_CONTAINERS="${ROOT_OVERRIDE_CONTAINERS:-}"
 CHECK_JUPYTERHUB_DOCKER_API="${CHECK_JUPYTERHUB_DOCKER_API:-}"
 failures=0
 
-# Kubernetes runAsNonRoot accepts only a numeric, non-zero image user. Check
-# the image, not the container: Compose runs ihub-jupyterhub as root on purpose.
+NON_ROOT_USER='^[1-9][0-9]*(:[0-9]+)?$'
+
+# Kubernetes runAsNonRoot accepts only a numeric, non-zero image user, so check
+# the image user. Then check the running container, which reflects any Compose
+# user: override; ROOT_OVERRIDE_CONTAINERS lists the intentional root ones.
 for container in $NON_ROOT_CONTAINERS; do
   image="$(docker inspect --format '{{.Image}}' "$container")"
   user="$(docker image inspect --format '{{.Config.User}}' "$image")"
-  if [[ "$user" =~ ^[1-9][0-9]*(:[0-9]+)?$ ]]; then
+  if [[ "$user" =~ $NON_ROOT_USER ]]; then
     echo "ok    $container image runs as user $user"
   else
     echo "FAIL  $container image user must be a non-zero numeric UID, got '${user:-root}'"
+    failures=$((failures + 1))
+  fi
+
+  if [[ " $ROOT_OVERRIDE_CONTAINERS " == *" $container "* ]]; then
+    echo "skip  $container container runs as root by design"
+    continue
+  fi
+  user="$(docker inspect --format '{{.Config.User}}' "$container")"
+  if [[ "$user" =~ $NON_ROOT_USER ]]; then
+    echo "ok    $container container runs as user $user"
+  else
+    echo "FAIL  $container container must run as a non-zero numeric UID, got '${user:-root}'"
     failures=$((failures + 1))
   fi
 done

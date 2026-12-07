@@ -256,10 +256,14 @@ Kubernetes `runAsNonRoot` can verify it. Earlier images ran as root.
   mounted host Docker socket, which is root-equivalent access anyway. A custom
   Compose file or `docker run` command that mounts the socket must set the
   same override; otherwise the hub cannot spawn servers.
-- **Upgrading** a deployment that keeps the root override needs no changes. To
-  run an existing JupyterHub data volume as `1000:100` instead, first give that
-  user the files the old root image created. Compose prefixes the volume with
-  the project name (`ihub-services_ihub_jupyter_data` for
+- **Upgrading** a deployment that keeps the root override needs no changes;
+  that covers every Compose file in this repository. Keep `user: "0:0"`
+  whenever the hub uses DockerSpawner: uid `1000` cannot use the Docker
+  socket, so the hub would start but fail to spawn any server. Only when
+  moving the hub to a setup without the socket (for example, Kubernetes with
+  KubeSpawner) should you run an existing data volume as `1000:100`. First
+  give that user the files the old root image created. Compose prefixes the
+  volume with the project name (`ihub-services_ihub_jupyter_data` for
   `docker-compose.ghcr.yml`); find yours with `docker volume ls`:
 
   ```sh
@@ -270,8 +274,10 @@ Kubernetes `runAsNonRoot` can verify it. Earlier images ran as root.
   Make `/data` (hub database and cookie secret) writable by uid `1000` or gid
   `100`, for example with `fsGroup: 100` or an initContainer. With
   `readOnlyRootFilesystem`, mount a writable `emptyDir` at `/tmp`, where the
-  proxy PID file is written. `tests/smoke/jupyterhub_nonroot.sh` starts the
-  image under these constraints and runs in CI.
+  proxy PID file is written. `tests/smoke/jupyterhub_nonroot.sh` runs in CI
+  and starts the image under these constraints. It checks that the hub starts
+  with `/data` prepared the way `fsGroup: 100` would, and fails with a
+  root-owned `/data`.
 
 Configuration regression checks (Python standard library and Docker Compose;
 the Nginx header test also needs a running Docker daemon and a local

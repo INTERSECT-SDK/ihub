@@ -48,6 +48,7 @@ jobs:
           CHECK_FRONTEND_BUILD: "1"
           CHECK_JUPYTERHUB_DOCKER_API: "1"
           NON_ROOT_CONTAINERS: "ihub-server ihub-mcp ihub-ui ihub-marketplace ihub-docs ihub-jupyterhub"
+          ROOT_OVERRIDE_CONTAINERS: "ihub-jupyterhub"
         run: tests/smoke/compose_smoke.sh
 
       - name: Show logs on failure
