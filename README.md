@@ -246,6 +246,39 @@ value means rebuilding the image:
 The docs page loads docsify, its theme, and the Markdown pages from relative
 paths, so it is not tied to the `/docs/` prefix that Compose uses.
 
+#### JupyterHub image user
+
+The `ihub-jupyterhub` image runs as the numeric non-root user `1000:100` so
+Kubernetes `runAsNonRoot` can verify it. Earlier images ran as root.
+
+- **Compose** runs the container as root (`user: "0:0"`) in every Compose file
+  in this repository. DockerSpawner starts notebook servers through the
+  mounted host Docker socket, which is root-equivalent access anyway. A custom
+  Compose file or `docker run` command that mounts the socket must set the
+  same override; otherwise the hub cannot spawn servers.
+- **Upgrading** a deployment that keeps the root override needs no changes;
+  that covers every Compose file in this repository. Keep `user: "0:0"`
+  whenever the hub uses DockerSpawner: uid `1000` cannot use the Docker
+  socket, so the hub would start but fail to spawn any server. Only when
+  moving the hub to a setup without the socket (for example, Kubernetes with
+  KubeSpawner) should you run an existing data volume as `1000:100`. First
+  give that user the files the old root image created. Compose prefixes the
+  volume with the project name (`ihub-services_ihub_jupyter_data` for
+  `docker-compose.ghcr.yml`); find yours with `docker volume ls`:
+
+  ```sh
+  docker run --rm -v ihub-services_ihub_jupyter_data:/data alpine \
+    chown -R 1000:100 /data
+  ```
+- **Kubernetes** volume mounts do not inherit the image's `/data` ownership.
+  Make `/data` (hub database and cookie secret) writable by uid `1000` or gid
+  `100`, for example with `fsGroup: 100` or an initContainer. With
+  `readOnlyRootFilesystem`, mount a writable `emptyDir` at `/tmp`, where the
+  proxy PID file is written. `tests/smoke/jupyterhub_nonroot.sh` runs in CI
+  and starts the image under these constraints. It checks that the hub starts
+  with `/data` prepared the way `fsGroup: 100` would, and fails with a
+  root-owned `/data`.
+
 Configuration regression checks (Python standard library and Docker Compose;
 the Nginx header test also needs a running Docker daemon and a local
 `nginx:1.29` image, fetched with `docker pull nginx:1.29`):

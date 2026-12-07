@@ -177,6 +177,9 @@ services:
 
   ihub-jupyterhub:
     container_name: ihub-jupyterhub
+    # The image runs as 1000:100 for Kubernetes. DockerSpawner needs the host
+    # Docker socket, which is root-equivalent anyway, so Compose runs it as root.
+    user: "0:0"
     image: ghcr.io/intersect-sdk/ihub-jupyterhub:${IHUB_VERSION:-latest}
     restart: always
     volumes:
