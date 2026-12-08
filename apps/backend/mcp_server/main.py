@@ -4,6 +4,7 @@ MCP Server for iHub AI agents.
 
 import logging
 import os
+from typing import Final
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -13,7 +14,7 @@ from tool_registry import register_enabled_tools
 
 # FastMCP server configurations
 PORT = os.getenv('PORT', '8100')
-TRANSPORT = 'streamable-http'
+TRANSPORT: Final = 'streamable-http'
 HOST = '0.0.0.0'  # noqa: S104
 
 # Logging config

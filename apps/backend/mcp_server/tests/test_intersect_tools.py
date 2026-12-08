@@ -1,5 +1,6 @@
 import json
 import unittest
+from email.message import Message
 from typing import Self
 from unittest.mock import patch
 from urllib import error
@@ -62,7 +63,7 @@ class IntersectToolsTests(unittest.TestCase):
             url='http://backend.example:9000/api/v1/services',
             code=503,
             msg='Service Unavailable',
-            hdrs=None,
+            hdrs=Message(),
             fp=None,
         )
 

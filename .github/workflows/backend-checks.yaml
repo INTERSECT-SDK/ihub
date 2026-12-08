@@ -5,8 +5,7 @@ name: Backend Code Checks
 # are needed. Python and PDM versions match each app's Dockerfile.
 #
 # Ruff runs in check-only mode; the apps' `pdm run lint` scripts apply fixes
-# and are not used here. mypy is allowed to fail until existing type errors
-# are fixed: its job reports a failure without failing the workflow run.
+# and are not used here.
 on:
   pull_request:
     branches: [main]
@@ -93,8 +92,6 @@ jobs:
     name: mypy (${{ matrix.app }})
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # Allowed to fail for now; remove once mypy passes for every app.
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
