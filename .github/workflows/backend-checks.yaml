@@ -1,0 +1,121 @@
+name: Backend Code Checks
+
+# Runs pytest, Ruff, and mypy for each backend Python application. Tests supply
+# their own settings (see each app's tests/conftest.py), so no .env or services
+# are needed. Python and PDM versions match each app's Dockerfile.
+#
+# Ruff runs in check-only mode; the apps' `pdm run lint` scripts apply fixes
+# and are not used here. mypy is allowed to fail until existing type errors
+# are fixed: its job reports a failure without failing the workflow run.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  PDM_VERSION: "2.29.7"
+  PDM_CHECK_UPDATE: "false"
+
+jobs:
+  pytest:
+    name: pytest (${{ matrix.app }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { app: server, python: "3.13" }
+          - { app: mcp_server, python: "3.12" }
+    defaults:
+      run:
+        working-directory: apps/backend/${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install PDM
+        run: python -m pip install "pdm==${PDM_VERSION}"
+
+      - name: Install dependencies from the lockfile
+        run: pdm install --check --frozen-lockfile --dev
+
+      - name: Run pytest
+        run: pdm run pytest
+
+  ruff:
+    name: ruff (${{ matrix.app }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { app: server, python: "3.13" }
+          - { app: mcp_server, python: "3.12" }
+    defaults:
+      run:
+        working-directory: apps/backend/${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install PDM
+        run: python -m pip install "pdm==${PDM_VERSION}"
+
+      # Installs the locked Ruff version so CI matches local runs.
+      - name: Install dependencies from the lockfile
+        run: pdm install --check --frozen-lockfile --dev
+
+      - name: Ruff lint
+        run: pdm run ruff check --output-format=github
+
+      - name: Ruff format
+        if: ${{ !cancelled() }}
+        run: pdm run ruff format --check
+
+  mypy:
+    name: mypy (${{ matrix.app }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Allowed to fail for now; remove once mypy passes for every app.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { app: server, python: "3.13", target: ihub_server/ }
+          - { app: mcp_server, python: "3.12", target: . }
+    defaults:
+      run:
+        working-directory: apps/backend/${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install PDM
+        run: python -m pip install "pdm==${PDM_VERSION}"
+
+      - name: Install dependencies from the lockfile
+        run: pdm install --check --frozen-lockfile --dev
+
+      - name: Run mypy
+        run: pdm run mypy ${{ matrix.target }}
