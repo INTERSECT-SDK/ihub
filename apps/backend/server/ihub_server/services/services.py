@@ -45,34 +45,9 @@ class ServiceService:
         *,
         commit: bool = True,
     ) -> Service:
-        h = parsed_message.hierarchy
-        existing = self.get_service_by_name(h.service)
-        if existing:
-            updates = ServiceUpdate()
-            updates.broker_id = broker_id
-            updates.last_lifecycle_message = parsed_message.created_at
-            updates.organization = h.organization
-            updates.facility = h.facility
-            updates.system = h.system
-            updates.subsystem = h.subsystem
-            if commit:
-                return service_repository.update_service(self._session, existing, updates)
-            return service_repository.update_service(
-                self._session,
-                existing,
-                updates,
-                commit=False,
-            )
-
-        new_service = ServiceCreate(
-            name=h.service,
-            created_at=parsed_message.created_at,
-            broker_id=broker_id,
-            organization=h.organization,
-            facility=h.facility,
-            system=h.system,
-            subsystem=h.subsystem,
+        return service_repository.upsert_from_lifecycle(
+            self._session,
+            parsed_message,
+            broker_id,
+            commit=commit,
         )
-        if commit:
-            return service_repository.create_service(self._session, new_service)
-        return service_repository.create_service(self._session, new_service, commit=False)

@@ -201,8 +201,9 @@ the container-side port unchanged, and enter the new host port in iHub.
 ## Verify discovery
 
 Expand a connected server. iHub lists the services advertised through that
-connection. Expand a service to inspect its capabilities, endpoints, and
-available metadata.
+connection. A service can advertise multiple capabilities, and iHub lists each
+one under the same service. Expand the service to inspect its capabilities,
+endpoints, and available metadata.
 
 Campaign Builder loads its **Services** menu from this discovered inventory. If
 the server is connected but no services appear, confirm that the services are
@@ -242,6 +243,11 @@ Confirm that:
 - the service uses the same broker and hierarchy;
 - the service is currently publishing lifecycle data; and
 - Campaign Builder has the same server selected.
+
+If a service advertises multiple capabilities, a malformed capability definition
+can cause iHub to reject the entire advertisement. Check the service's capability
+definitions, then confirm that the service publishes a corrected lifecycle
+advertisement.
 
 ### Campaign Run is disabled
 
