@@ -1,10 +1,16 @@
 import json
+import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from threading import Event
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
-from sqlmodel import Session, create_engine, select
+from sqlalchemy import event
+from sqlalchemy.schema import CreateSchema, DropSchema
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from ihub_server.models import Capability, LifecycleMessage, Service
 from ihub_server.models.service import Hierarchy
@@ -636,6 +642,115 @@ def test_lifecycle_ingest_persists_every_capability_of_a_service(monkeypatch):
     engine.dispose()
 
 
+@pytest.fixture(params=["sqlite", "postgresql"])
+def lifecycle_registration_engine(request, tmp_path):
+    schema = None
+    if request.param == "postgresql":
+        url = os.environ.get("IHUB_LIFECYCLE_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("set IHUB_LIFECYCLE_TEST_POSTGRES_URL to a disposable PostgreSQL URL")
+        schema = f"lifecycle_test_{uuid4().hex}"
+        engine = create_engine(
+            url,
+            connect_args={"options": f"-c search_path={schema} -c statement_timeout=10000"},
+        )
+    else:
+        engine = create_engine(
+            f"sqlite:///{tmp_path / 'lifecycle.db'}", connect_args={"timeout": 10}
+        )
+
+    try:
+        with engine.begin() as connection:
+            if schema is not None:
+                connection.execute(CreateSchema(schema))
+            # Provide the foreign key target while the test stubs broker status.
+            connection.exec_driver_sql("CREATE TABLE broker (id INTEGER PRIMARY KEY)")
+            connection.exec_driver_sql("INSERT INTO broker (id) VALUES (1)")
+            SQLModel.metadata.create_all(
+                connection,
+                tables=[Service.__table__, Capability.__table__, LifecycleMessage.__table__],
+            )
+        yield engine
+    finally:
+        try:
+            if schema is not None:
+                with engine.begin() as connection:
+                    connection.execute(DropSchema(schema, cascade=True, if_exists=True))
+        finally:
+            engine.dispose()
+
+
+def test_concurrent_advertisements_register_one_service(lifecycle_registration_engine, monkeypatch):
+    engine = lifecycle_registration_engine
+    monkeypatch.setattr(
+        lifecycle_module.broker_repository,
+        "get_broker",
+        lambda *_args: SimpleNamespace(status="connected"),
+    )
+
+    first_registered = Event()
+    second_attempting_write = Event()
+    create_message = lifecycle_module.lifecycle_repository.create_lifecycle_message
+
+    def pause_first_advertisement(session, parsed, *, commit):
+        if parsed.message_id == "first-advertisement" and parsed.sdk_capability_name == "First":
+            first_registered.set()
+            assert second_attempting_write.wait(timeout=5), "second advertisement did not reach SQL"
+        return create_message(session, parsed, commit=commit)
+
+    monkeypatch.setattr(
+        lifecycle_module.lifecycle_repository, "create_lifecycle_message", pause_first_advertisement
+    )
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def observe_registration_write(_conn, _cursor, statement, _params, _context, _executemany):
+        # With the first advertisement paused, the second reaches either the lock
+        # or, on the old path, an INSERT based on a stale lookup.
+        sql = statement.lower()
+        if first_registered.is_set() and (
+            sql.startswith(("update service ", "insert into service "))
+            or "pg_advisory_xact_lock" in sql
+        ):
+            second_attempting_write.set()
+
+    ingest = LifecycleIngestService(lambda: Session(engine))
+
+    def advertise(message_id, first_capability):
+        payload = {
+            "schema": {
+                "capabilities": {
+                    "intersect_sdk": {},
+                    first_capability: {"endpoints": {"unique": {}}},
+                    "Shared": {"endpoints": {"shared": {}}},
+                },
+            },
+        }
+        ingest.handle_lifecycle_message(_lifecycle_health_headers(message_id), payload, broker_id=1)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(advertise, "first-advertisement", "First")
+        assert first_registered.wait(timeout=5), "first advertisement did not register service"
+        second = executor.submit(advertise, "second-advertisement", "Second")
+        first.result(timeout=15)
+        second.result(timeout=15)
+
+    with Session(engine) as session:
+        service = session.exec(select(Service)).one()
+        capabilities = session.exec(select(Capability)).all()
+        messages = session.exec(select(LifecycleMessage)).all()
+        assert [capability.service_id for capability in capabilities] == [service.id] * 3
+        assert sorted(capability.name for capability in capabilities) == [
+            "First",
+            "Second",
+            "Shared",
+        ]
+        assert sorted(message.sdk_capability_name for message in messages) == [
+            "First",
+            "Second",
+            "Shared",
+        ]
+
+
 def test_rejected_multi_capability_advertisement_marks_every_capability(monkeypatch):
     engine = _create_lifecycle_health_engine()
     monkeypatch.setattr(
@@ -670,4 +785,70 @@ def test_rejected_multi_capability_advertisement_marks_every_capability(monkeypa
         "SecondCapability": {"endpoints": {"second": {}}},
         "ThirdCapability": {"endpoints": {"third": {}}},
     }
+    engine.dispose()
+
+
+def test_rejected_advertisement_continues_after_one_health_write_fails(monkeypatch, caplog):
+    engine = _create_lifecycle_health_engine()
+    monkeypatch.setattr(lifecycle_module._log, "propagate", True)
+    monkeypatch.setattr(
+        lifecycle_module.broker_repository,
+        "get_broker",
+        lambda *_args: SimpleNamespace(status="connected"),
+    )
+    ingest = LifecycleIngestService(lambda: Session(engine))
+    ingest.handle_lifecycle_message(
+        _lifecycle_health_headers("accepted"), _multi_capability_payload(), broker_id=1
+    )
+    prior_error_at = datetime(2026, 9, 26, 11)
+    with Session(engine) as session:
+        middle = session.exec(select(Capability).where(Capability.name == "SecondCapability")).one()
+        middle.lifecycle_error = "Prior error"
+        middle.lifecycle_error_at = prior_error_at
+        session.commit()
+
+    record_error = lifecycle_module.lifecycle_repository.record_ingest_error
+
+    def fail_middle_write(session, identity, error_message, received_at):
+        if identity.sdk_capability_name == "SecondCapability":
+            capability = session.exec(
+                select(Capability).where(Capability.name == identity.sdk_capability_name)
+            ).one()
+            capability.lifecycle_error = error_message
+            capability.lifecycle_error_at = received_at
+            session.flush()
+            raise RuntimeError("health write failed")
+        return record_error(session, identity, error_message, received_at)
+
+    monkeypatch.setattr(
+        lifecycle_module.lifecycle_repository, "record_ingest_error", fail_middle_write
+    )
+
+    with pytest.raises(TypeError, match="endpoints must be an object"):
+        ingest.handle_lifecycle_message(
+            _lifecycle_health_headers("rejected"),
+            _multi_capability_payload(invalid_capability="SecondCapability"),
+            broker_id=1,
+        )
+
+    with Session(engine) as session:
+        capabilities = {c.name: c for c in session.exec(select(Capability))}
+        messages = {m.sdk_capability_name: m for m in session.exec(select(LifecycleMessage))}
+        for name in ("FirstCapability", "ThirdCapability"):
+            assert capabilities[name].lifecycle_error == lifecycle_module.LIFECYCLE_PARSING_ERROR
+            assert capabilities[name].lifecycle_error_at is not None
+            assert messages[name].message_id == "rejected"
+            assert messages[name].last_updated == capabilities[name].lifecycle_error_at
+        assert (
+            capabilities["FirstCapability"].lifecycle_error_at
+            == capabilities["ThirdCapability"].lifecycle_error_at
+        )
+        assert capabilities["SecondCapability"].lifecycle_error == "Prior error"
+        assert capabilities["SecondCapability"].lifecycle_error_at == prior_error_at
+        assert messages["SecondCapability"].message_id == "accepted"
+
+    assert (
+        "broker_id=1 message_id=rejected source=org.facility.system.subsystem.service "
+        "capability=SecondCapability" in caplog.text
+    )
     engine.dispose()

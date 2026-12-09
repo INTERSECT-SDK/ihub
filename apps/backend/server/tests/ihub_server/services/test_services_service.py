@@ -1,9 +1,8 @@
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 import pytest
 
-from ihub_server.models import ServiceCreate, ServiceUpdate
+from ihub_server.models import ServiceUpdate
 from ihub_server.models.service import Hierarchy
 from ihub_server.services import services as services_module
 from ihub_server.services.errors import NotFoundError
@@ -45,45 +44,24 @@ def test_update_service_missing(monkeypatch):
         service.update_service(1, ServiceUpdate())
 
 
-def test_upsert_updates_existing(monkeypatch):
-    service = ServiceService(session=None)
+@pytest.mark.parametrize("should_commit", [True, False])
+def test_upsert_delegates_registration(monkeypatch, should_commit):
+    session = object()
     parsed_message = _make_parsed_message()
-    existing = SimpleNamespace(id=1)
+    expected = object()
 
-    monkeypatch.setattr(service, "get_service_by_name", lambda *_a: existing)
+    def fake_upsert(db_session, message, broker_id, *, commit):
+        assert db_session is session
+        assert message is parsed_message
+        assert broker_id == 2
+        assert commit == should_commit
+        return expected
 
-    captured = {}
-
-    def fake_update(_session, service_obj, updates):
-        captured["service"] = service_obj
-        captured["updates"] = updates
-        return "updated"
-
-    monkeypatch.setattr(services_module.service_repository, "update_service", fake_update)
-
-    result = service.upsert_from_lifecycle(parsed_message, broker_id=2)
-
-    assert result == "updated"
-    assert captured["service"] == existing
-
-
-def test_upsert_creates_new(monkeypatch):
-    service = ServiceService(session=None)
-    parsed_message = _make_parsed_message()
-    monkeypatch.setattr(service, "get_service_by_name", lambda *_a: None)
-
-    captured = {}
-
-    def fake_create(_session, service_obj):
-        captured["service"] = service_obj
-        return "created"
-
-    monkeypatch.setattr(services_module.service_repository, "create_service", fake_create)
-
-    result = service.upsert_from_lifecycle(parsed_message, broker_id=2)
-
-    assert result == "created"
-    assert isinstance(captured["service"], ServiceCreate)
+    monkeypatch.setattr(services_module.service_repository, "upsert_from_lifecycle", fake_upsert)
+    assert (
+        ServiceService(session).upsert_from_lifecycle(parsed_message, 2, commit=should_commit)
+        is expected
+    )
 
 
 def test_list_services(monkeypatch):
