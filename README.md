@@ -372,6 +372,12 @@ Use the following guidelines when contributing to the code base.
 6. **Tag** - add a tag with the correct version to `main` after merging.
 7. **Notify** - message the iHub group in Teams that main has been updated and provide a link to the new tag.
 
+The [Backend Code Checks workflow](.github/workflows/backend-checks.yaml) runs
+pytest, Ruff lint and format checks, and mypy for both Python backend apps on
+pull requests targeting `main` and pushes to `main`. The server tests run with a
+disposable PostgreSQL instance in CI. See the [backend testing instructions](apps/backend/server/README.md#running-tests)
+to run the lifecycle tests locally.
+
 ### Tagging
 
 Tag the `main` branch after merging a merge request. Use the following tagging guide:

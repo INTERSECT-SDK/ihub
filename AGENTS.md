@@ -40,7 +40,7 @@ supplements this file and should not duplicate shared rules from it.
 ## Environment and setup
 
 - Install JavaScript dependencies from the repository root with `pnpm install`.
-- The root package manager is `pnpm@11.18.0`; the Node engine is `>=18`.
+- The root package manager is `pnpm@12.21.0`; the Node engine is `>=18`.
 - Python dependencies and runtime requirements are owned by each backend
   application and documented in its scoped guidance.
 
