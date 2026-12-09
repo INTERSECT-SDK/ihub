@@ -8,9 +8,18 @@ RUN apt-get update && \
     update-ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
-RUN python3 -m pip install --no-cache-dir \
-    "dockerspawner==14.0.0" \
-    "oauthenticator==17.5.0"
+# Retry the install because malformed index JSON fails after HTTP retries.
+RUN for attempt in 1 2 3; do \
+      python3 -m pip install --no-cache-dir \
+        "dockerspawner==14.0.0" \
+        "oauthenticator==17.5.0" && exit 0; \
+      status=$?; \
+      if [ "$attempt" -lt 3 ]; then \
+        echo "pip install failed (attempt $attempt of 3), retrying" >&2; \
+        sleep "$((attempt * 2))"; \
+      fi; \
+    done; \
+    exit "$status"
 
 # Bake the configuration into the image so published images run without a
 # source checkout. Compose files may still bind-mount over these paths to
