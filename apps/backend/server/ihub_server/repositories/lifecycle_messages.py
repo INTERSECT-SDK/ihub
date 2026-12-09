@@ -103,7 +103,7 @@ def record_ingest_error(
     error_message: str,
     received_at: datetime,
 ) -> bool:
-    """Record an attributable failure without replacing successful metadata."""
+    """Stage attributable health and message updates in the caller's transaction."""
     broker = broker_repository.get_broker(session, identity.broker_id)
     if broker is None or broker.status != "connected":
         return False
@@ -145,5 +145,4 @@ def record_ingest_error(
         session.add(lifecycle_message)
 
     session.add(capability)
-    session.commit()
     return True

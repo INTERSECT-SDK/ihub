@@ -66,6 +66,23 @@ def update_service(
     return service
 
 
+def lock_lifecycle_service(session: Session, service_name: str) -> None:
+    """Serialize lifecycle writes by service name until the transaction ends."""
+    connection = session.connection()
+    dialect = connection.dialect.name
+    if dialect == "postgresql":
+        connection.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+            {"lock_key": f"ihub:lifecycle-service:{service_name}"},
+        )
+    elif dialect == "sqlite":
+        # Start a write transaction before looking up a row that may not exist.
+        connection.execute(update(Service).where(false()).values(name=col(Service.name)))
+    else:
+        msg = f"Lifecycle service locking does not support database dialect {dialect!r}"
+        raise NotImplementedError(msg)
+
+
 def upsert_from_lifecycle(
     session: Session,
     parsed_message: ParsedBrokerMessage,
@@ -73,21 +90,8 @@ def upsert_from_lifecycle(
     *,
     commit: bool = True,
 ) -> Service:
-    """Serialize registration by service name until the transaction ends."""
     hierarchy = parsed_message.hierarchy
-    connection = session.connection()
-    dialect = connection.dialect.name
-    if dialect == "postgresql":
-        connection.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
-            {"lock_key": f"ihub:lifecycle-service:{hierarchy.service}"},
-        )
-    elif dialect == "sqlite":
-        # Start a write transaction before looking up a row that may not exist.
-        connection.execute(update(Service).where(false()).values(name=col(Service.name)))
-    else:
-        msg = f"Lifecycle service upsert does not support database dialect {dialect!r}"
-        raise NotImplementedError(msg)
+    lock_lifecycle_service(session, hierarchy.service)
 
     existing = get_service_by_name(session, hierarchy.service)
     if existing is not None:

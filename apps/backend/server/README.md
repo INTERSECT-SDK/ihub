@@ -86,6 +86,15 @@ pdm run test
 pdm run pytest tests/
 ```
 
+The PostgreSQL lifecycle tests are optional locally. To include them, set
+`IHUB_LIFECYCLE_TEST_POSTGRES_URL` to a disposable PostgreSQL database. The tests
+create and drop isolated schemas, so the test user needs permission to create schemas.
+
+```bash
+IHUB_LIFECYCLE_TEST_POSTGRES_URL='postgresql+psycopg://postgres:password@localhost:5432/ihub_lifecycle_test' \
+  pdm run pytest tests/ihub_server/services/test_lifecycle_service.py
+```
+
 To run tests with coverage reporting (including per-service coverage validation):
 
 ```

@@ -11,6 +11,7 @@ from sqlmodel import Session
 from ihub_server.models import LifecycleMessage
 from ihub_server.repositories import brokers as broker_repository
 from ihub_server.repositories import lifecycle_messages as lifecycle_repository
+from ihub_server.repositories import services as service_repository
 from ihub_server.services.capabilities import CapabilityService
 from ihub_server.services.services import ServiceService
 from ihub_server.utils.lifecycle_message import (
@@ -122,18 +123,35 @@ class LifecycleIngestService:
         identities: list[LifecycleMessageIdentity],
         error_message: str,
     ) -> None:
+        if not identities:
+            return
+
+        # All identities belong to the same advertisement and share its service.
+        advertisement = identities[0]
         received_at = datetime.now(UTC)
-        for identity in identities:
-            self._record_ingest_error(identity, error_message, received_at)
+        try:
+            with self._session_factory() as session:
+                service_repository.lock_lifecycle_service(session, advertisement.hierarchy.service)
+                for identity in identities:
+                    self._record_ingest_error(session, identity, error_message, received_at)
+                session.commit()
+        except Exception:  # noqa: BLE001
+            _log.exception(
+                "Failed to record lifecycle ingest health batch. broker_id=%s message_id=%s source=%s",
+                advertisement.broker_id,
+                advertisement.message_id,
+                advertisement.hierarchy,
+            )
 
     def _record_ingest_error(
         self,
+        session: Session,
         identity: LifecycleMessageIdentity,
         error_message: str,
         received_at: datetime,
     ) -> None:
         try:
-            with self._session_factory() as session:
+            with session.begin_nested():
                 lifecycle_repository.record_ingest_error(
                     session,
                     identity,

@@ -4,11 +4,12 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from threading import Event
+from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.schema import CreateSchema, DropSchema
 from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -751,6 +752,87 @@ def test_concurrent_advertisements_register_one_service(lifecycle_registration_e
         ]
 
 
+@pytest.mark.parametrize("lifecycle_registration_engine", ["postgresql"], indirect=True)
+def test_successful_retry_waits_for_rejected_advertisement(
+    lifecycle_registration_engine, monkeypatch
+):
+    engine = lifecycle_registration_engine
+    monkeypatch.setattr(
+        lifecycle_module.broker_repository,
+        "get_broker",
+        lambda *_args: SimpleNamespace(status="connected"),
+    )
+    ingest = LifecycleIngestService(lambda: Session(engine))
+
+    def advertise(message_id, *, invalid_capability=None):
+        ingest.handle_lifecycle_message(
+            _lifecycle_health_headers(message_id, "overlap-service"),
+            _multi_capability_payload(invalid_capability=invalid_capability),
+            broker_id=1,
+        )
+
+    advertise("accepted")
+    first_error_written = Event()
+    release_rejection = Event()
+    rejected_pid = None
+    record_error = lifecycle_module.lifecycle_repository.record_ingest_error
+
+    def pause_after_first_error(session, identity, error_message, received_at):
+        nonlocal rejected_pid
+        recorded = record_error(session, identity, error_message, received_at)
+        if identity.sdk_capability_name == "FirstCapability":
+            session.flush()
+            rejected_pid = session.connection().scalar(text("SELECT pg_backend_pid()"))
+            first_error_written.set()
+            assert release_rejection.wait(timeout=15), "rejected advertisement was not released"
+        return recorded
+
+    monkeypatch.setattr(
+        lifecycle_module.lifecycle_repository, "record_ingest_error", pause_after_first_error
+    )
+    waiting_for_rejection = text("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE locktype = 'advisory' AND NOT granted
+              AND :rejected_pid = ANY(pg_blocking_pids(pid))
+        )
+    """)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        rejected = executor.submit(advertise, "rejected", invalid_capability="SecondCapability")
+        try:
+            assert first_error_written.wait(timeout=5), "rejection did not write its first error"
+            retry = executor.submit(advertise, "retry")
+            with engine.connect() as connection:
+                deadline = monotonic() + 5
+                while not connection.scalar(waiting_for_rejection, {"rejected_pid": rejected_pid}):
+                    assert monotonic() < deadline, "PostgreSQL did not report the retry waiting"
+                    sleep(0.02)
+        finally:
+            release_rejection.set()
+
+        with pytest.raises(TypeError, match="endpoints must be an object"):
+            rejected.result(timeout=15)
+        retry.result(timeout=15)
+
+    with Session(engine) as session:
+        capabilities = session.exec(select(Capability)).all()
+        messages = session.exec(select(LifecycleMessage)).all()
+        assert {
+            capability.name: (capability.lifecycle_error, capability.lifecycle_error_at)
+            for capability in capabilities
+        } == {
+            "FirstCapability": (None, None),
+            "SecondCapability": (None, None),
+            "ThirdCapability": (None, None),
+        }
+        assert {message.sdk_capability_name: message.message_id for message in messages} == {
+            "FirstCapability": "retry",
+            "SecondCapability": "retry",
+            "ThirdCapability": "retry",
+        }
+
+
 def test_rejected_multi_capability_advertisement_marks_every_capability(monkeypatch):
     engine = _create_lifecycle_health_engine()
     monkeypatch.setattr(
@@ -788,8 +870,10 @@ def test_rejected_multi_capability_advertisement_marks_every_capability(monkeypa
     engine.dispose()
 
 
-def test_rejected_advertisement_continues_after_one_health_write_fails(monkeypatch, caplog):
-    engine = _create_lifecycle_health_engine()
+def test_rejected_advertisement_continues_after_one_health_write_fails(
+    lifecycle_registration_engine, monkeypatch, caplog
+):
+    engine = lifecycle_registration_engine
     monkeypatch.setattr(lifecycle_module._log, "propagate", True)
     monkeypatch.setattr(
         lifecycle_module.broker_repository,
@@ -803,6 +887,12 @@ def test_rejected_advertisement_continues_after_one_health_write_fails(monkeypat
     prior_error_at = datetime(2026, 9, 26, 11)
     with Session(engine) as session:
         middle = session.exec(select(Capability).where(Capability.name == "SecondCapability")).one()
+        middle_message = session.exec(
+            select(LifecycleMessage).where(
+                LifecycleMessage.sdk_capability_name == "SecondCapability"
+            )
+        ).one()
+        prior_message_updated = middle_message.last_updated
         middle.lifecycle_error = "Prior error"
         middle.lifecycle_error_at = prior_error_at
         session.commit()
@@ -810,15 +900,11 @@ def test_rejected_advertisement_continues_after_one_health_write_fails(monkeypat
     record_error = lifecycle_module.lifecycle_repository.record_ingest_error
 
     def fail_middle_write(session, identity, error_message, received_at):
+        recorded = record_error(session, identity, error_message, received_at)
         if identity.sdk_capability_name == "SecondCapability":
-            capability = session.exec(
-                select(Capability).where(Capability.name == identity.sdk_capability_name)
-            ).one()
-            capability.lifecycle_error = error_message
-            capability.lifecycle_error_at = received_at
             session.flush()
             raise RuntimeError("health write failed")
-        return record_error(session, identity, error_message, received_at)
+        return recorded
 
     monkeypatch.setattr(
         lifecycle_module.lifecycle_repository, "record_ingest_error", fail_middle_write
@@ -846,9 +932,57 @@ def test_rejected_advertisement_continues_after_one_health_write_fails(monkeypat
         assert capabilities["SecondCapability"].lifecycle_error == "Prior error"
         assert capabilities["SecondCapability"].lifecycle_error_at == prior_error_at
         assert messages["SecondCapability"].message_id == "accepted"
+        assert messages["SecondCapability"].last_updated == prior_message_updated
 
     assert (
         "broker_id=1 message_id=rejected source=org.facility.system.subsystem.service "
         "capability=SecondCapability" in caplog.text
     )
-    engine.dispose()
+
+
+@pytest.mark.parametrize("lifecycle_registration_engine", ["sqlite"], indirect=True)
+@pytest.mark.parametrize("failure_point", ["lock", "commit"])
+def test_health_batch_failure_preserves_original_ingest_error(
+    lifecycle_registration_engine, monkeypatch, caplog, failure_point
+):
+    engine = lifecycle_registration_engine
+    monkeypatch.setattr(lifecycle_module._log, "propagate", True)
+    monkeypatch.setattr(
+        lifecycle_module.broker_repository,
+        "get_broker",
+        lambda *_args: SimpleNamespace(status="connected"),
+    )
+    ingest = LifecycleIngestService(lambda: Session(engine))
+    ingest.handle_lifecycle_message(
+        _lifecycle_health_headers("accepted"), _multi_capability_payload(), broker_id=1
+    )
+
+    def fail_batch(*_args):
+        raise RuntimeError(f"health batch {failure_point} failed")
+
+    if failure_point == "lock":
+        monkeypatch.setattr(
+            lifecycle_module.service_repository, "lock_lifecycle_service", fail_batch
+        )
+    else:
+        monkeypatch.setattr(Session, "commit", fail_batch)
+
+    with pytest.raises(TypeError, match="endpoints must be an object"):
+        ingest.handle_lifecycle_message(
+            _lifecycle_health_headers("rejected"),
+            _multi_capability_payload(invalid_capability="SecondCapability"),
+            broker_id=1,
+        )
+
+    assert (
+        "Failed to record lifecycle ingest health batch. broker_id=1 message_id=rejected"
+        in caplog.text
+    )
+    assert f"health batch {failure_point} failed" in caplog.text
+    with Session(engine) as session:
+        capabilities = session.exec(select(Capability)).all()
+        messages = session.exec(select(LifecycleMessage)).all()
+        assert [(c.lifecycle_error, c.lifecycle_error_at) for c in capabilities] == [
+            (None, None)
+        ] * 3
+        assert [m.message_id for m in messages] == ["accepted"] * 3

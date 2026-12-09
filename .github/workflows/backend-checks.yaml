@@ -1,8 +1,8 @@
 name: Backend Code Checks
 
 # Runs pytest, Ruff, and mypy for each backend Python application. Tests supply
-# their own settings (see each app's tests/conftest.py), so no .env or services
-# are needed. Python and PDM versions match each app's Dockerfile.
+# their own settings (see each app's tests/conftest.py). Server pytest uses a
+# disposable PostgreSQL service. Python and PDM versions match each app's Dockerfile.
 #
 # Ruff runs in check-only mode; the apps' `pdm run lint` scripts apply fixes
 # and are not used here.
@@ -33,8 +33,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { app: server, python: "3.13" }
-          - { app: mcp_server, python: "3.12" }
+          - { app: server, python: "3.13", postgres: "postgres:17" }
+          - { app: mcp_server, python: "3.12", postgres: "" }
+    services:
+      postgres:
+        image: ${{ matrix.postgres }}
+        env:
+          POSTGRES_PASSWORD: lifecycle-test
+          POSTGRES_DB: ihub_lifecycle_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d ihub_lifecycle_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: apps/backend/${{ matrix.app }}
@@ -51,7 +64,19 @@ jobs:
       - name: Install dependencies from the lockfile
         run: pdm install --check --frozen-lockfile --dev
 
+      - name: Run server pytest with PostgreSQL
+        if: matrix.app == 'server'
+        env:
+          IHUB_LIFECYCLE_TEST_POSTGRES_URL: >-
+            ${{ job.services.postgres.ports['5432'] &&
+            format('postgresql+psycopg://postgres:lifecycle-test@127.0.0.1:{0}/ihub_lifecycle_test',
+            job.services.postgres.ports['5432']) || '' }}
+        run: |
+          : "${IHUB_LIFECYCLE_TEST_POSTGRES_URL:?PostgreSQL URL is required for server pytest}"
+          pdm run pytest -v
+
       - name: Run pytest
+        if: matrix.app == 'mcp_server'
         run: pdm run pytest
 
   ruff:
