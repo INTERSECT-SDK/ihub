@@ -5,9 +5,9 @@ name: Compose Tests
 # check them end to end (see tests/smoke and tests/integration).
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   workflow_dispatch:
 
 concurrency:
