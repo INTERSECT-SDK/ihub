@@ -12,6 +12,7 @@ RUN apt-get update && \
 RUN for attempt in 1 2 3; do \
       python3 -m pip install --no-cache-dir \
         "dockerspawner==14.0.0" \
+        "jupyterhub-kubespawner==7.2.1" \
         "oauthenticator==17.5.0" && exit 0; \
       status=$?; \
       if [ "$attempt" -lt 3 ]; then \

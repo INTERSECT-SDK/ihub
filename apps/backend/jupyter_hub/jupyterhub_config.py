@@ -48,22 +48,6 @@ c.JupyterHub.cookie_options = {
 # c.JupyterHub.hub_ip = '0.0.0.0'
 
 
-# Spawn single-user servers as Docker containers
-c.JupyterHub.spawner_class = "dockerspawner.DockerSpawner"
-
-# Spawn containers from this image
-c.DockerSpawner.image = os.environ["DOCKER_NOTEBOOK_IMAGE"]
-
-# Connect containers to this Docker network
-network_name = os.environ["DOCKER_NETWORK_NAME"]
-c.DockerSpawner.use_internal_ip = True
-
-c.DockerSpawner.container_ip = ""    
-c.DockerSpawner.extra_host_config = {
-    "network_mode": network_name
-}
-
-c.DockerSpawner.network_name = network_name
 c.Spawner.environment = {
     "JUPYTERHUB_SINGLEUSER_APP": "jupyter_server.serverapp.ServerApp"
 }
@@ -71,42 +55,102 @@ c.Spawner.environment = {
 c.Spawner.cmd = ["jupyterhub-singleuser"]
 
 
-# Explicitly set notebook directory because we'll be mounting a volume to it.
-# Most `jupyter/docker-stacks` *-notebook images run the Notebook server as
-# user `jovyan`, and set the notebook directory to `/home/jovyan/work`.
-# We follow the same convention.
-notebook_dir = os.environ.get("DOCKER_NOTEBOOK_DIR", "/home/{username}")
-c.DockerSpawner.notebook_dir = notebook_dir
+# Compose spawns notebook servers with DockerSpawner (the default); Kubernetes
+# deployments set JUPYTERHUB_SPAWNER=kubernetes to use KubeSpawner instead.
+spawner = os.environ.get("JUPYTERHUB_SPAWNER", "docker").strip().lower()
+
+if spawner == "docker":
+    # Spawn single-user servers as Docker containers
+    c.JupyterHub.spawner_class = "dockerspawner.DockerSpawner"
+
+    # Spawn containers from this image
+    c.DockerSpawner.image = os.environ["DOCKER_NOTEBOOK_IMAGE"]
+
+    # Connect containers to this Docker network
+    network_name = os.environ["DOCKER_NETWORK_NAME"]
+    c.DockerSpawner.use_internal_ip = True
+
+    c.DockerSpawner.container_ip = ""
+    c.DockerSpawner.extra_host_config = {
+        "network_mode": network_name
+    }
+
+    c.DockerSpawner.network_name = network_name
+
+    # Explicitly set notebook directory because we'll be mounting a volume to it.
+    # Most `jupyter/docker-stacks` *-notebook images run the Notebook server as
+    # user `jovyan`, and set the notebook directory to `/home/jovyan/work`.
+    # We follow the same convention.
+    notebook_dir = os.environ.get("DOCKER_NOTEBOOK_DIR", "/home/{username}")
+    c.DockerSpawner.notebook_dir = notebook_dir
 
 
-# Mount config into every user container
-c.DockerSpawner.volumes = {
-    # "ihub_jupyter_single_user_config/jupyter_server_config.py": "/etc/jupyter/jupyter_server_config.py:ro",
-}
+    # Mount config into every user container
+    c.DockerSpawner.volumes = {
+        # "ihub_jupyter_single_user_config/jupyter_server_config.py": "/etc/jupyter/jupyter_server_config.py:ro",
+    }
 
-# Mount the real user's Docker volume on the host to the notebook user's
-# notebook directory in the container
-c.DockerSpawner.volumes.update({
-    "jupyterhub-user-{username}": notebook_dir,
-    "ihub-services_ihub_jupyter_single_user_config": "/etc/jupyter",
-    "ihub-services_ihub_projects": notebook_dir + "/projects",
-    # "ihub_jupyter_shared_configs": {"bind": "/etc/jupyter", "mode": "ro"},
-})
+    # Mount the real user's Docker volume on the host to the notebook user's
+    # notebook directory in the container
+    c.DockerSpawner.volumes.update({
+        "jupyterhub-user-{username}": notebook_dir,
+        "ihub-services_ihub_jupyter_single_user_config": "/etc/jupyter",
+        "ihub-services_ihub_projects": notebook_dir + "/projects",
+        # "ihub_jupyter_shared_configs": {"bind": "/etc/jupyter", "mode": "ro"},
+    })
 
-expected_projects_mount = notebook_dir + "/projects"
-configured_projects_mount = c.DockerSpawner.volumes.get("ihub-services_ihub_projects")
-if configured_projects_mount != expected_projects_mount:
-    raise RuntimeError(
-        "Invalid shared projects mount. "
-        "Expected 'ihub-services_ihub_projects' to mount at "
-        f"'{expected_projects_mount}', but found '{configured_projects_mount}'."
+    expected_projects_mount = notebook_dir + "/projects"
+    configured_projects_mount = c.DockerSpawner.volumes.get("ihub-services_ihub_projects")
+    if configured_projects_mount != expected_projects_mount:
+        raise RuntimeError(
+            "Invalid shared projects mount. "
+            "Expected 'ihub-services_ihub_projects' to mount at "
+            f"'{expected_projects_mount}', but found '{configured_projects_mount}'."
+        )
+
+    # Remove containers once they are stopped
+    c.DockerSpawner.remove = True
+
+    # For debugging arguments passed to spawned containers
+    c.DockerSpawner.debug = True
+elif spawner == "kubernetes":
+    c.JupyterHub.spawner_class = "kubespawner.KubeSpawner"
+    c.KubeSpawner.image = os.environ["KUBESPAWNER_IMAGE"]
+
+    # Each user gets their own ReadWriteOnce volume as their home directory.
+    # The singleuser image runs as uid 1000, gid 100; fs_gid makes the volume
+    # writable for that group.
+    c.KubeSpawner.storage_pvc_ensure = True
+    c.KubeSpawner.storage_access_modes = ["ReadWriteOnce"]
+    c.KubeSpawner.storage_capacity = os.environ.get(
+        "KUBESPAWNER_STORAGE_CAPACITY", "10Gi"
     )
+    # Unset uses the cluster's default StorageClass.
+    if "KUBESPAWNER_STORAGE_CLASS" in os.environ:
+        c.KubeSpawner.storage_class = os.environ["KUBESPAWNER_STORAGE_CLASS"]
+    c.KubeSpawner.fs_gid = 100
+    c.KubeSpawner.volumes = [
+        {
+            "name": "home",
+            "persistentVolumeClaim": {"claimName": "claim-{user_server}"},
+        }
+    ]
+    c.KubeSpawner.volume_mounts = [{"name": "home", "mountPath": "/home/jovyan"}]
 
-# Remove containers once they are stopped
-c.DockerSpawner.remove = True
-
-# For debugging arguments passed to spawned containers
-c.DockerSpawner.debug = True
+    # Optional ConfigMap holding jupyter_server_config.py, mounted where
+    # Compose mounts the shared single-user config volume.
+    single_user_config_map = os.environ.get("KUBESPAWNER_SINGLE_USER_CONFIG_MAP")
+    if single_user_config_map:
+        c.KubeSpawner.volumes.append(
+            {"name": "single-user-config", "configMap": {"name": single_user_config_map}}
+        )
+        c.KubeSpawner.volume_mounts.append(
+            {"name": "single-user-config", "mountPath": "/etc/jupyter", "readOnly": True}
+        )
+else:
+    raise ValueError(
+        f"Unsupported JUPYTERHUB_SPAWNER={spawner!r}; expected 'docker' or 'kubernetes'."
+    )
 
 # Persist hub data on volume mounted inside container
 c.JupyterHub.cookie_secret_file = "/data/jupyterhub_cookie_secret"
