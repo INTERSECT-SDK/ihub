@@ -34,6 +34,14 @@ jobs:
       - name: Build iHub images from this commit
         run: $COMPOSE build
 
+      # The hub image is the only place JupyterHub and both spawners are installed.
+      - name: JupyterHub config tests
+        run: >-
+          docker run --rm -e PYTHONDONTWRITEBYTECODE=1
+          -v "$PWD/apps/backend/jupyter_hub:/src:ro" -w /src --entrypoint python3
+          "ghcr.io/intersect-sdk/ihub-jupyterhub:$IHUB_VERSION"
+          -m unittest discover -s tests -v
+
       # Compose runs JupyterHub as root for DockerSpawner, so check the image user
       # separately, the way Kubernetes runs it (non-root, read-only root fs).
       - name: JupyterHub starts as its non-root image user
