@@ -365,6 +365,39 @@ class ComposePublicURLTests(unittest.TestCase):
                     )
                     self.assertEqual(services["ihub-jupyterhub"].get("user"), "0:0")
 
+    def test_rustfs_object_store_is_pinned_healthy_and_persistent(self) -> None:
+        credentials = {
+            "RUSTFS_ACCESS_KEY": "custom-access",
+            "RUSTFS_SECRET_KEY": "custom-secret",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for compose in (
+                "docker-compose.ghcr.yml",
+                "docker-compose.dev.yml",
+                "docker-compose.dev-full.yml",
+            ):
+                with self.subTest(compose=compose):
+                    rustfs = self.resolve(
+                        Path(directory), credentials, example=True, compose=compose
+                    )["rustfs"]
+                    self.assertEqual(rustfs["image"], "rustfs/rustfs:1.0.7")
+                    # `up --wait` (and the CI smoke test) waits on this check.
+                    self.assertIn(
+                        "http://127.0.0.1:9000/health/ready",
+                        rustfs["healthcheck"]["test"][-1],
+                    )
+                    self.assertIn(
+                        {"type": "volume", "source": "ihub_rustfs_data", "target": "/data"},
+                        [
+                            {key: mount[key] for key in ("type", "source", "target")}
+                            for mount in rustfs["volumes"]
+                        ],
+                    )
+                    environment = rustfs["environment"]
+                    self.assertEqual(environment["RUSTFS_CONSOLE_ENABLE"], "false")
+                    for variable, value in credentials.items():
+                        self.assertEqual(environment[variable], value)
+
     def test_existing_development_variants_resolve(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             for compose in (
