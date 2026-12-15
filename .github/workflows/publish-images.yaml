@@ -1,14 +1,19 @@
 name: Container Images
 
-# Tag pushes (for example v0.119.0) build and publish multi-arch images to
+# Tag pushes (vX.Y.Z) build and publish multi-arch images to
 # GHCR. Pull requests that touch container inputs build without pushing so
 # broken Dockerfiles are caught before a release tag is cut.
+#
+# Pre-releases: tag a release/X.Y.Z branch with vX.Y.Z-rc.N to build and
+# publish vX.Y.Z-rc.N and X.Y.Z-rc.N images.
+# Pushing to the branch alone publishes nothing.
+# Pre-release tags never publish X.Y.Z and never move the X.Y or latest tags.
 on:
   push:
     tags:
       - "v*"
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
     paths:
       - ".github/workflows/publish-images.yaml"
       - "**/Dockerfile"

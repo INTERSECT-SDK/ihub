@@ -18,8 +18,22 @@ pnpm install  # if libraries are not installed
 pnpm run dev  # start development server
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result. Only the UI will be served.
-If you need all apps within ihub-services running (e.g. server, jupyter), go to the root of the project and run `pnpm run dev`
+Open [http://localhost:3000/hub](http://localhost:3000/hub) to view the UI.
+This command starts only the Hub development server.
+
+For the complete local environment, start the backing services, including
+JupyterHub, through Docker Compose, then start the host applications from the
+repository root:
+
+```sh
+docker compose -f docker-compose.dev.yml up --build -d
+pnpm run dev
+```
+
+Open [http://localhost:8080/hub](http://localhost:8080/hub) through Nginx.
+JupyterHub is managed by Compose rather than `pnpm run dev`. See the
+[root setup instructions](../../../README.md#local-developement) for required
+environment files and other development options.
 
 ## Hub Browser Tests
 

@@ -7,8 +7,10 @@ instance.
 
 ## Before you begin
 
-For the local Compose deployment, use the connection values above. For a
-shared deployment, obtain the following from the INTERSECT deployment owner:
+For a local Compose deployment, see
+[Set up a local INTERSECT environment](#set-up-a-local-intersect-environment)
+below for connection values. For a shared deployment, obtain the following
+from the INTERSECT deployment owner:
 
 | Field                | Required | Description                               |
 | -------------------- | -------- | ----------------------------------------- |

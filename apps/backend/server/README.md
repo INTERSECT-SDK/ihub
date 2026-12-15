@@ -95,13 +95,20 @@ IHUB_LIFECYCLE_TEST_POSTGRES_URL='postgresql+psycopg://postgres:password@localho
   pdm run pytest tests/ihub_server/services/test_lifecycle_service.py
 ```
 
-To run tests with coverage reporting (including per-service coverage validation):
+To run tests with coverage reporting, then validate per-service coverage:
 
 ```
 pdm run test-coverage
+pdm run coverage-services
 ```
 
-The `test-coverage` script generates `coverage.json` and enforces 90% coverage for each module in `ihub_server/services/`.
+The `test-coverage` script generates `coverage.json`. The separate
+`coverage-services` script reads that report and enforces 90% coverage for each
+module in `ihub_server/services/`. To run both steps from the repository root:
+
+```sh
+pnpm -C apps/backend/server test:coverage
+```
 
 To run tests from the repo root:
 

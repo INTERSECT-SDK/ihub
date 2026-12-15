@@ -333,7 +333,8 @@ This revokes legacy guest Jupyter tokens and stops the guest's running server
 without deleting guest files. The command is safe to run again if the guest
 account or server is already absent.
 
-A nginx container is also deployed as service. Once containers are running, go to [http://localhost](http://localhost).
+Nginx serves the production stack at `https://<NGINX_SERVER_NAME>`, using the
+hostname configured in `.env`. HTTP requests redirect to HTTPS.
 
 The production stack includes an Ollama container and exposes it to the Hub
 through `/ihub_ollama/`. The container reserves all available NVIDIA GPUs and
@@ -346,8 +347,9 @@ docker exec ihub-ollama ollama pull llama3.2
 ```
 
 Production docs endpoints:
+
 - [http://localhost:3002](http://localhost:3002) - docs service direct port
-- [http://localhost/ihub_docs/](http://localhost/ihub_docs/) - docs service via nginx proxy
+- `https://<NGINX_SERVER_NAME>/ihub_docs/` - docs service via Nginx proxy
 
 To **stop** or **destory** containers:
 
@@ -368,24 +370,58 @@ Use the following guidelines when contributing to the code base.
    request review from the repository's current maintainers. **Write steps** in
    the comments explaining how the feature should be tested.
 4. **Merge** - **select to delete feature branch and squash commits**.
-5. **Version** - update the version in `.env`.
-6. **Tag** - add a tag with the correct version to `main` after merging.
+5. **Version** - update the repository version in the root `package.json`.
+   For local production Compose builds, set `VERSION` in the root `.env` to
+   select the displayed build version; this does not update the repository
+   version or publish images.
+6. **Tag** - tag the merged release commit on `main`, or follow the prerelease
+   process below for a `release/X.Y.Z` branch.
 7. **Notify** - message the iHub group in Teams that main has been updated and provide a link to the new tag.
 
 The [Backend Code Checks workflow](.github/workflows/backend-checks.yaml) runs
 pytest, Ruff lint and format checks, and mypy for both Python backend apps on
-pull requests targeting `main` and pushes to `main`. The server tests run with a
-disposable PostgreSQL instance in CI. See the [backend testing instructions](apps/backend/server/README.md#running-tests)
+pull requests targeting `main` or `release/**` and pushes to those branches.
+The server tests run with a disposable PostgreSQL instance in CI. See the
+[backend testing instructions](apps/backend/server/README.md#running-tests)
 to run the lifecycle tests locally.
 
 ### Tagging
 
-Tag the `main` branch after merging a merge request. Use the following tagging guide:
+For a stable release, tag the merged commit on `main` as `vX.Y.Z`. Use the
+following versioning guide:
 
 - major.minor.patch/bug (e.g. `v1.1.2`)
   - **major** - breaking changes. Version `v1.0.0` is the goal by end of FY25.
   - **minor** - new feature, apis, database model, etc...
   - **patch** - bug fixes, code formatting, optimizations and document updates.
+
+For a prerelease, tag the intended commit on a `release/X.Y.Z` branch as
+`vX.Y.Z-rc.N`, where `N` is the release candidate number. Pushing the branch
+alone does not publish images.
+
+The [Container Images workflow](.github/workflows/publish-images.yaml)
+publishes all six iHub images to GHCR for pushed version tags, with both
+`linux/amd64` and `linux/arm64` support:
+
+- A stable tag such as `v1.2.3` publishes image tags `v1.2.3`, `1.2.3`, `1.2`,
+  and `latest`.
+- A prerelease tag such as `v1.2.3-rc.1` publishes image tags `v1.2.3-rc.1`
+  and `1.2.3-rc.1`. It does not publish `1.2.3` or move `1.2` or `latest`.
+- Pull requests targeting `main` or `release/**` that change container inputs
+  build images without publishing them. A manual workflow run from a branch
+  also builds without publishing.
+
+Published frontend images derive their displayed version from the release
+tag. To run a specific release candidate locally, set `IHUB_VERSION` to its
+image tag, for example:
+
+```sh
+IHUB_VERSION=1.2.3-rc.1 docker compose -f docker-compose.ghcr.yml up -d
+```
+
+The [Compose Tests workflow](.github/workflows/compose-tests.yaml) runs smoke
+and integration checks on pull requests targeting `main` or `release/**` and
+pushes to those branches.
 
 ### Other Guidelines
 
