@@ -12,6 +12,7 @@
     "test:coverage": "pdm run test-coverage && pdm run coverage-services"
   },
   "dependencies": {
-    "pyjwt": "0.0.1-security"
+    "pyjwt": "0.0.1-security",
+    "uvicorn": "0.0.1-security"
   }
 }
