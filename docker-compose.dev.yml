@@ -148,9 +148,13 @@ volumes:
     driver: local
   ihub_jupyter_data:
     driver: local
+  # DockerSpawner mounts these by fixed host names. Keep the init job and
+  # spawned user containers on the same volumes regardless of project name.
   ihub_jupyter_single_user_config:
+    name: ihub-services_ihub_jupyter_single_user_config
     driver: local
   ihub_keycloak_data:
     driver: local
   ihub_projects:
+    name: ihub-services_ihub_projects
     driver: local

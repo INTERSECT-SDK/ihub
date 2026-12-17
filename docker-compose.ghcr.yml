@@ -323,6 +323,9 @@ volumes:
   ihub_postgresql_data:
   ihub_redis_data:
   ihub_jupyter_data:
+  # Keep these names aligned with DockerSpawner's fixed volume mounts.
   ihub_jupyter_single_user_config:
+    name: ihub-services_ihub_jupyter_single_user_config
   ihub_keycloak_data:
   ihub_projects:
+    name: ihub-services_ihub_projects
