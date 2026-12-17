@@ -244,8 +244,8 @@ export default function DisplayAgents({ icon }: DisplayAgentsProps) {
 
   const { data: llmServers } = useSWR(llmUrl, async (url: string) => {
     const response = await fetch(url)
-    const llms = await response.json()
-    return llms as LLMServer[]
+    if (!response.ok) return [] as LLMServer[]
+    return (await response.json()) as LLMServer[]
   })
 
   const { data: availableMcpTools } = useSWR(

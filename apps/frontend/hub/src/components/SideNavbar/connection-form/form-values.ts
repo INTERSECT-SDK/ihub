@@ -1,4 +1,4 @@
-import type { FieldDef } from '@ihub/utils/types/types'
+import type { FieldDef, FieldValue } from '@ihub/utils/types/types'
 
 import type { ConnectionFormValues, FieldOption, ToolOption } from './types'
 
@@ -156,6 +156,19 @@ export function isTextSecretField(field: FieldDef, serverType?: string) {
  */
 export function isSecretField(field: FieldDef, serverType?: string) {
   return field.type === 'password' || isTextSecretField(field, serverType)
+}
+
+/**
+ * Resolves a static or callback-based field property (label, placeholder,
+ * required) using the current form values.
+ */
+export function resolveFieldValue<T>(
+  value: FieldValue<T> | undefined,
+  formValues: ConnectionFormValues,
+): T | undefined {
+  return typeof value === 'function'
+    ? (value as (formValues: ConnectionFormValues) => T)(formValues)
+    : value
 }
 
 /**
