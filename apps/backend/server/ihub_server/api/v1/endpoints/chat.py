@@ -5,13 +5,21 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from ihub_server.api.deps import Principal, PrincipalDep, get_chat_service
+from ihub_server.api.deps import (
+    AgentServiceDep,
+    CurrentUserIdDep,
+    Principal,
+    ProjectServiceDep,
+    RemoteAgentServerServiceDep,
+    get_chat_service,
+)
 from ihub_server.db import validate_user_session
 from ihub_server.services.errors import ForbiddenError, NotFoundError, ServiceError
 
@@ -23,6 +31,36 @@ router = APIRouter()
 _log = logging.getLogger("ihub-server")
 
 chat_service_dep = Depends(get_chat_service)
+
+
+def _authorize_chat_targets(
+    agent_service: AgentServiceDep,
+    remote_agent_service: RemoteAgentServerServiceDep,
+    user_id: UUID,
+    agent_ids: list[str | None],
+) -> None:
+    """Require that the user may access every local or remote agent named in a chat.
+
+    Raises NotFoundError for agents the user cannot see, so their existence is not leaked.
+    """
+    for agent_id in agent_ids:
+        if not agent_id:
+            continue
+        if agent_id.startswith("remote:"):
+            try:
+                server_id = int(agent_id.split(":", 2)[1])
+            except (IndexError, ValueError):
+                msg = "Remote agent server not found"
+                raise NotFoundError(msg) from None
+            remote_agent_service.get_remote_agent_server_for_user(server_id, user_id)
+            continue
+        try:
+            local_agent_id = UUID(agent_id)
+        except ValueError:
+            msg = "Agent not found."
+            raise NotFoundError(msg) from None
+        agent_service.get_agent_for_user(local_agent_id, user_id)
+
 
 MAX_CHAT_ATTACHMENT_COUNT = 5
 MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 * 1024
@@ -197,7 +235,9 @@ class ChatResponse(BaseModel):
 def chat(
     agent_id: UUID,
     request: ChatRequest,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
+    agent_service: AgentServiceDep,
+    remote_agent_service: RemoteAgentServerServiceDep,
     chat_service: ChatService = chat_service_dep,
 ):
     """
@@ -215,6 +255,13 @@ def chat(
         HTTPException: If agent not found or graph execution fails
     """
     try:
+        _authorize_chat_targets(
+            agent_service,
+            remote_agent_service,
+            user_id,
+            [str(agent_id), request.supervisor_agent_id, *(request.participant_agent_ids or [])],
+        )
+        chat_service.bind_user(user_id)
         response_text = chat_service.chat(
             agent_id,
             request.conversation_id,
@@ -246,12 +293,62 @@ def chat(
 def clear_conversation(
     agent_id: UUID,
     conversation_id: str,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
+    agent_service: AgentServiceDep,
+    remote_agent_service: RemoteAgentServerServiceDep,
     chat_service: ChatService = chat_service_dep,
 ):
     """Clear cached graph for a conversation."""
+    try:
+        _authorize_chat_targets(agent_service, remote_agent_service, user_id, [str(agent_id)])
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    chat_service.bind_user(user_id)
     chat_service.clear_conversation(agent_id, conversation_id)
     return {"detail": "Conversation cleared."}
+
+
+@dataclass(frozen=True)
+class _ChatTarget:
+    """A parsed websocket agent identifier: either a local agent or a remote assistant."""
+
+    local_agent_id: UUID | None = None
+    remote_agent_id: int | None = None
+    remote_runtime_agent_id: str | None = None
+
+
+def _parse_chat_target(agent_id: str) -> _ChatTarget:
+    """Parse a websocket agent id, raising ValueError with a close reason if malformed."""
+    if agent_id.startswith("remote:"):
+        parts = agent_id.split(":", 2)
+        if len(parts) != 3:
+            msg = "Invalid remote agent identifier"
+            raise ValueError(msg)
+        try:
+            remote_agent_id = int(parts[1])
+        except ValueError:
+            msg = "Invalid remote agent id"
+            raise ValueError(msg) from None
+        return _ChatTarget(remote_agent_id=remote_agent_id, remote_runtime_agent_id=parts[2])
+    try:
+        return _ChatTarget(local_agent_id=UUID(agent_id))
+    except ValueError:
+        msg = "Invalid agent identifier"
+        raise ValueError(msg) from None
+
+
+def _may_access_group(
+    agent_service: AgentServiceDep,
+    remote_agent_service: RemoteAgentServerServiceDep,
+    user_id: UUID,
+    agent_ids: list[str | None],
+) -> bool:
+    """Return whether the user may access every agent in a group chat turn."""
+    try:
+        _authorize_chat_targets(agent_service, remote_agent_service, user_id, agent_ids)
+    except NotFoundError:
+        return False
+    return True
 
 
 async def _get_websocket_principal(websocket: WebSocket) -> Principal | None:
@@ -271,6 +368,9 @@ async def _get_websocket_principal(websocket: WebSocket) -> Principal | None:
 async def chat_stream(
     websocket: WebSocket,
     agent_id: str,
+    project_service: ProjectServiceDep,
+    agent_service: AgentServiceDep,
+    remote_agent_service: RemoteAgentServerServiceDep,
     chat_service: ChatService = chat_service_dep,
 ):
     """Stream chat events over websocket for a single agent room."""
@@ -279,29 +379,24 @@ async def chat_stream(
         await websocket.close(code=4401, reason="Unauthorized")
         return
 
-    is_remote_agent = False
-    remote_agent_id: int | None = None
-    remote_runtime_agent_id: str | None = None
-    local_agent_id: UUID | None = None
+    try:
+        target = _parse_chat_target(agent_id)
+    except ValueError as exc:
+        await websocket.close(code=4400, reason=str(exc))
+        return
 
-    if agent_id.startswith("remote:"):
-        parts = agent_id.split(":", 2)
-        if len(parts) != 3:
-            await websocket.close(code=4400, reason="Invalid remote agent identifier")
-            return
-        try:
-            remote_agent_id = int(parts[1])
-        except ValueError:
-            await websocket.close(code=4400, reason="Invalid remote agent id")
-            return
-        remote_runtime_agent_id = parts[2]
-        is_remote_agent = True
-    else:
-        try:
-            local_agent_id = UUID(agent_id)
-        except ValueError:
-            await websocket.close(code=4400, reason="Invalid agent identifier")
-            return
+    try:
+        user_id = project_service.resolve_user_by_email(principal.email)
+        _authorize_chat_targets(agent_service, remote_agent_service, user_id, [agent_id])
+    except NotFoundError:
+        await websocket.close(code=4403, reason="Forbidden")
+        return
+    chat_service.bind_user(user_id)
+
+    local_agent_id = target.local_agent_id
+    remote_agent_id = target.remote_agent_id
+    remote_runtime_agent_id = target.remote_runtime_agent_id
+    is_remote_agent = remote_agent_id is not None
 
     await websocket.accept()
     _log.info("Chat websocket connected for agent %s", agent_id)
@@ -324,6 +419,20 @@ async def chat_stream(
 
                 if event_type == "conversation.clear":
                     conversation_clear = ChatSocketConversationClear.model_validate(payload)
+                    if not _may_access_group(
+                        agent_service,
+                        remote_agent_service,
+                        user_id,
+                        list(conversation_clear.participant_agent_ids or []),
+                    ):
+                        await websocket.send_json(
+                            {
+                                "type": "error",
+                                "conversationId": conversation_clear.conversation_id,
+                                "error": "Agent not found.",
+                            },
+                        )
+                        continue
                     if is_remote_agent and remote_agent_id is not None:
                         chat_service.clear_remote_agent_conversation(
                             remote_agent_id,
@@ -356,6 +465,23 @@ async def chat_stream(
 
                 if event_type == "user.message":
                     user_message = ChatSocketUserMessage.model_validate(payload)
+                    if not _may_access_group(
+                        agent_service,
+                        remote_agent_service,
+                        user_id,
+                        [
+                            user_message.supervisor_agent_id,
+                            *(user_message.participant_agent_ids or []),
+                        ],
+                    ):
+                        await websocket.send_json(
+                            {
+                                "type": "error",
+                                "conversationId": user_message.conversation_id,
+                                "error": "Agent not found.",
+                            },
+                        )
+                        continue
                     await websocket.send_json(
                         {
                             "type": "session.ready",

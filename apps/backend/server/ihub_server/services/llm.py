@@ -99,6 +99,16 @@ class LLMService:
             raise NotFoundError(msg)
         return llm
 
+    def get_llm_for_user(self, llm_id: int, user_id: UUID) -> LLM:
+        """Return a server the user can view; others look the same as missing ones."""
+        llm = self.get_llm(llm_id)
+        try:
+            self._require_view(llm, user_id)
+        except ForbiddenError:
+            msg = "LLM not found."
+            raise NotFoundError(msg) from None
+        return llm
+
     def get_llm_status(self, llm_id: int, user_id: UUID) -> LLMStatus:
         """Probe a server the user can view."""
         llm = self.get_llm(llm_id)
@@ -123,9 +133,12 @@ class LLMService:
 
         if "project_id" in updates.model_fields_set and updates.project_id != llm.project_id:
             if updates.project_id is None:
-                msg = "A project LLM server cannot be made global."
-                raise BadRequestError(msg)
-            self._projects.require_edit_access(updates.project_id, user_id)
+                # Going global exposes the resource to every user, so only its creator may.
+                if llm.owner_id != user_id:
+                    msg = "Only the creator can make a project LLM server global."
+                    raise ForbiddenError(msg)
+            else:
+                self._projects.require_edit_access(updates.project_id, user_id)
 
         if updates.provider is not None and updates.provider != llm.provider:
             # Switching provider: clear fields the new provider does not use.

@@ -207,15 +207,26 @@ def test_update_cannot_move_llm_into_a_project_without_edit_access(monkeypatch):
         service.update_llm(1, LLMUpdate(project_id=PROJECT), USER)
 
 
-def test_update_cannot_make_project_llm_global(monkeypatch):
+def test_only_the_creator_can_make_a_project_llm_global(monkeypatch):
+    service = _service(
+        monkeypatch,
+        existing=_row(project_id=PROJECT, owner_id=OTHER),
+        projects=FakeProjects(editable=[PROJECT]),
+    )
+
+    with pytest.raises(ForbiddenError, match="creator"):
+        service.update_llm(1, LLMUpdate(project_id=None), USER)
+
+
+def test_creator_can_make_a_project_llm_global(monkeypatch):
     service = _service(
         monkeypatch,
         existing=_row(project_id=PROJECT),
         projects=FakeProjects(editable=[PROJECT]),
     )
+    monkeypatch.setattr(llm_module.llm_repository, "update_llm", lambda *_a: "made-global")
 
-    with pytest.raises(BadRequestError, match="global"):
-        service.update_llm(1, LLMUpdate(project_id=None), USER)
+    assert service.update_llm(1, LLMUpdate(project_id=None), USER) == "made-global"
 
 
 def test_update_url_requires_the_api_key_again(monkeypatch):

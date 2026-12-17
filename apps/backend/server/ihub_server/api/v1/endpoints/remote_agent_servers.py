@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated
+from uuid import UUID  # noqa: TC003
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ihub_server.api.deps import (
-    PrincipalDep,
+    CurrentUserIdDep,
     get_remote_agent_service,
 )
 from ihub_server.models import (
@@ -16,7 +17,7 @@ from ihub_server.models import (
     RemoteAgentServerPublic,
     RemoteAgentServerUpdate,
 )
-from ihub_server.services.errors import NotFoundError
+from ihub_server.services.errors import ForbiddenError, NotFoundError
 
 if TYPE_CHECKING:
     from ihub_server.services.remote_agent_servers import RemoteAgentServerService
@@ -24,6 +25,12 @@ if TYPE_CHECKING:
 router = APIRouter()
 
 remote_agent_service_dep = Depends(get_remote_agent_service)
+
+
+def _http_error(exc: NotFoundError | ForbiddenError) -> HTTPException:
+    """Translate a service access error into the matching HTTP error."""
+    status_code = 403 if isinstance(exc, ForbiddenError) else 404
+    return HTTPException(status_code=status_code, detail=str(exc))
 
 
 @router.get(
@@ -34,43 +41,53 @@ remote_agent_service_dep = Depends(get_remote_agent_service)
     response_model=list[RemoteAgentServerPublic],
 )
 def read_remote_agent_servers(
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     remote_agent_service: RemoteAgentServerService = remote_agent_service_dep,
     offset: int = 0,
     limit: Annotated[int, Query(le=100)] = 100,
+    project_id: UUID | None = None,
 ):
-    """Query database and return list of configured remote agent servers."""
-    return remote_agent_service.list_remote_agent_servers(offset, limit)
+    """Return the configured remote agent servers the caller can access."""
+    try:
+        return remote_agent_service.list_remote_agent_servers_for_user(
+            user_id, offset, limit, project_id
+        )
+    except (NotFoundError, ForbiddenError) as exc:
+        raise _http_error(exc) from exc
 
 
 @router.get(
     "/agents",
     tags=["Remote Agent Servers"],
-    description="Get list of discovered remote agents across all configured remote servers.",
+    description="Get discovered remote agents on remote servers the caller can access.",
     response_description="List of discovered remote agents",
     response_model=list[RemoteAgentPublic],
 )
 def read_remote_agents(
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     remote_agent_service: RemoteAgentServerService = remote_agent_service_dep,
     offset: int = 0,
     limit: Annotated[int, Query(le=500)] = 500,
+    project_id: UUID | None = None,
 ):
-    """List discovered remote agents synced from all remote servers."""
-    return remote_agent_service.list_remote_agents(offset, limit)
+    """List discovered remote agents on servers the caller can access."""
+    try:
+        return remote_agent_service.list_remote_agents_for_user(user_id, offset, limit, project_id)
+    except (NotFoundError, ForbiddenError) as exc:
+        raise _http_error(exc) from exc
 
 
 @router.post(
     "/sync-agents",
     tags=["Remote Agent Servers"],
-    description="Sync discovered remote agents from every configured remote server.",
+    description="Sync discovered remote agents from the remote servers the caller can edit.",
 )
 def sync_all_remote_agents(
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     remote_agent_service: RemoteAgentServerService = remote_agent_service_dep,
 ):
-    """Synchronize discovered remote agents for all configured remote agent servers."""
-    return remote_agent_service.sync_all_remote_agents()
+    """Synchronize discovered remote agents for servers the caller can edit."""
+    return remote_agent_service.sync_all_remote_agents_for_user(user_id)
 
 
 @router.get(
@@ -82,14 +99,15 @@ def sync_all_remote_agents(
 )
 def read_remote_agent(
     remote_agent_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     remote_agent_service: RemoteAgentServerService = remote_agent_service_dep,
 ):
     """Query database and return one remote agent server by id."""
     try:
+        remote_agent_service.get_remote_agent_server_for_user(remote_agent_id, user_id)
         return remote_agent_service.get_remote_agent(remote_agent_id)
-    except NotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (NotFoundError, ForbiddenError) as exc:
+        raise _http_error(exc) from exc
 
 
 @router.post(
@@ -101,11 +119,14 @@ def read_remote_agent(
 )
 def create_remote_agent(
     remote_agent: RemoteAgentServerCreate,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     remote_agent_service: RemoteAgentServerService = remote_agent_service_dep,
 ):
-    """Create and persist a remote agent server config."""
-    return remote_agent_service.create_remote_agent(remote_agent)
+    """Create and persist a remote agent server config in a project the caller can edit."""
+    try:
+        return remote_agent_service.create_remote_agent_for_user(remote_agent, user_id)
+    except (NotFoundError, ForbiddenError) as exc:
+        raise _http_error(exc) from exc
 
 
 @router.patch(
@@ -118,14 +139,16 @@ def create_remote_agent(
 def update_remote_agent(
     remote_agent_id: int,
     remote_agent: RemoteAgentServerUpdate,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     remote_agent_service: RemoteAgentServerService = remote_agent_service_dep,
 ):
     """Update a remote agent server config."""
     try:
-        return remote_agent_service.update_remote_agent(remote_agent_id, remote_agent)
-    except NotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return remote_agent_service.update_remote_agent_for_user(
+            remote_agent_id, remote_agent, user_id
+        )
+    except (NotFoundError, ForbiddenError) as exc:
+        raise _http_error(exc) from exc
 
 
 @router.delete(
@@ -135,14 +158,15 @@ def update_remote_agent(
 )
 def delete_remote_agent(
     remote_agent_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     remote_agent_service: RemoteAgentServerService = remote_agent_service_dep,
 ):
     """Delete a remote agent server config from the database."""
     try:
+        remote_agent_service.get_remote_agent_server_for_user(remote_agent_id, user_id, edit=True)
         remote_agent_service.delete_remote_agent(remote_agent_id)
-    except NotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (NotFoundError, ForbiddenError) as exc:
+        raise _http_error(exc) from exc
     return {"ok": True}
 
 
@@ -154,14 +178,15 @@ def delete_remote_agent(
 )
 def sync_remote_agents(
     remote_agent_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     remote_agent_service: RemoteAgentServerService = remote_agent_service_dep,
 ):
     """Synchronize discovered remote agents for a specific remote server."""
     try:
+        remote_agent_service.get_remote_agent_server_for_user(remote_agent_id, user_id, edit=True)
         return remote_agent_service.sync_remote_agents(remote_agent_id)
-    except NotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (NotFoundError, ForbiddenError) as exc:
+        raise _http_error(exc) from exc
 
 
 @router.get(
@@ -172,16 +197,17 @@ def sync_remote_agents(
 )
 def read_remote_agents_for_remote_agent_server(
     remote_agent_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     remote_agent_service: RemoteAgentServerService = remote_agent_service_dep,
 ):
     """List discovered remote agents for a specific remote server."""
     try:
+        remote_agent_service.get_remote_agent_server_for_user(remote_agent_id, user_id)
         return remote_agent_service.list_remote_agents_for_remote_agent_server(
             remote_agent_id,
         )
-    except NotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (NotFoundError, ForbiddenError) as exc:
+        raise _http_error(exc) from exc
 
 
 @router.post(
@@ -191,11 +217,12 @@ def read_remote_agents_for_remote_agent_server(
 )
 def health_check_remote_agent(
     remote_agent_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     remote_agent_service: RemoteAgentServerService = remote_agent_service_dep,
 ):
     """Run a connectivity check against the configured remote agent server."""
     try:
+        remote_agent_service.get_remote_agent_server_for_user(remote_agent_id, user_id, edit=True)
         return remote_agent_service.health_check(remote_agent_id)
-    except NotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (NotFoundError, ForbiddenError) as exc:
+        raise _http_error(exc) from exc

@@ -7,12 +7,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ihub_server.api.deps import (
-    PrincipalDep,
+    CurrentUserIdDep,
     get_mcp_server_service,
 )
 from ihub_server.api.v1.endpoints.tools import _list_tools_for_server
 from ihub_server.models import MCPServerCreate, MCPServerPublic, MCPServerUpdate
-from ihub_server.services.errors import NotFoundError
+from ihub_server.services.errors import BadRequestError, ForbiddenError, NotFoundError
 
 if TYPE_CHECKING:
     from ihub_server.services.mcp_servers import MCPServerService
@@ -31,7 +31,7 @@ mcp_service_dep = Depends(get_mcp_server_service)
     response_model=list[MCPServerPublic],
 )
 def read_mcp_servers(
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     mcp_service: "MCPServerService" = mcp_service_dep,
     offset: int = 0,
     limit: Annotated[int, Query(le=100)] = 100,
@@ -40,7 +40,12 @@ def read_mcp_servers(
     """
     Query database and return list of known MCP servers.
     """
-    return mcp_service.list_mcp_servers(offset, limit, project_id)
+    try:
+        return mcp_service.list_mcp_servers(offset, limit, user_id, project_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @router.get(
@@ -52,14 +57,14 @@ def read_mcp_servers(
 )
 def read_mcp_server(
     mcp_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     mcp_service: "MCPServerService" = mcp_service_dep,
 ):
     """
     Query database and return single MCP server.
     """
     try:
-        return mcp_service.get_mcp_server(mcp_id)
+        return mcp_service.get_mcp_server_for_user(mcp_id, user_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -73,13 +78,18 @@ def read_mcp_server(
 )
 def create_mcp_server(
     mcp_server: MCPServerCreate,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     mcp_service: "MCPServerService" = mcp_service_dep,
 ):
     """
     Create and save MCP server to database.
     """
-    return mcp_service.create_mcp_server(mcp_server)
+    try:
+        return mcp_service.create_mcp_server(mcp_server, user_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @router.patch(
@@ -92,16 +102,20 @@ def create_mcp_server(
 def update_mcp_server(
     mcp_id: int,
     mcp_server: MCPServerUpdate,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     mcp_service: "MCPServerService" = mcp_service_dep,
 ):
     """
     Create and save MCP server to database.
     """
     try:
-        return mcp_service.update_mcp_server(mcp_id, mcp_server)
+        return mcp_service.update_mcp_server(mcp_id, mcp_server, user_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except BadRequestError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.delete(
@@ -112,16 +126,18 @@ def update_mcp_server(
 )
 def delete_mcp_server(
     mcp_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     mcp_service: "MCPServerService" = mcp_service_dep,
 ):
     """
     Delete MCP server from the database.
     """
     try:
-        mcp_service.delete_mcp_server(mcp_id)
+        mcp_service.delete_mcp_server(mcp_id, user_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     return {"ok": True}
 
 
@@ -134,12 +150,12 @@ def delete_mcp_server(
 )
 async def read_mcp_server_tools(
     mcp_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     mcp_service: "MCPServerService" = mcp_service_dep,
 ) -> list[dict]:
     """Return MCP tools for one server; return empty list when unreachable."""
     try:
-        mcp_server = mcp_service.get_mcp_server(mcp_id)
+        mcp_server = mcp_service.get_mcp_server_for_user(mcp_id, user_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

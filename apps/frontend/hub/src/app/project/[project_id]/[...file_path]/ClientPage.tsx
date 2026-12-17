@@ -1012,6 +1012,7 @@ export default function ClientPage({ project_id, file_path }: ClientPageProps) {
       case 'ichat':
         return (
           <Chat
+            projectId={project_id}
             chatData={matchedDocument.content as ChatData}
             downloadFileName={contentPath.split('/').at(-1) ?? resolvedFilePath}
             setDocumentContent={updateDocumentContent}

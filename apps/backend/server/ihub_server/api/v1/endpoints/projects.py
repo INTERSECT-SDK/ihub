@@ -8,6 +8,7 @@ from uuid import UUID  # noqa: TC003
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ihub_server.api.deps import (
+    CurrentUserIdDep,
     PrincipalDep,
     get_project_service,
     get_remote_agent_service,
@@ -249,13 +250,20 @@ def revoke_access(
 )
 def read_remote_agent_servers_for_project(
     project_id: UUID,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     remote_agent_service: RemoteAgentServerService = remote_agent_service_dep,
     offset: int = 0,
     limit: Annotated[int, Query(le=100)] = 100,
 ):
-    """List remote agent servers scoped to a specific project."""
-    return remote_agent_service.list_remote_agent_servers_for_project(project_id, offset, limit)
+    """List remote agent servers scoped to a project the caller can access."""
+    try:
+        return remote_agent_service.list_remote_agent_servers_for_user(
+            user_id, offset, limit, project_id
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 # --- Helpers ---
