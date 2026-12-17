@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import logging
-import os
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from langchain.chat_models import init_chat_model
-from langchain_ollama import ChatOllama
 from sqlmodel import Session
 
 from ihub_server.db import engine
@@ -17,6 +14,7 @@ from ihub_server.services.errors import NotFoundError
 from ihub_server.services.llm import LLMService
 
 from .graph_builder import get_graph_builder
+from .llm_providers import build_chat_model
 from .memory_store import MemoryStore
 from .tool_registry import ToolRegistry
 
@@ -272,64 +270,4 @@ class AgentFactory:
                 msg = f"LLM with id {model_id} not found"
                 raise ValueError(msg) from None
 
-            model_name = self._sanitize_setting(llm_config.model)
-            endpoint_url = self._sanitize_setting(llm_config.url)
-
-            if llm_config.provider == "ollama":
-                if not endpoint_url:
-                    msg = "Missing Ollama URL"
-                    raise ValueError(msg)
-                if not model_name:
-                    msg = "Missing model name"
-                    raise ValueError(msg)
-
-                return ChatOllama(
-                    model=model_name,
-                    base_url=endpoint_url,
-                    temperature=0.0,
-                )
-
-            if llm_config.provider == "azure":
-                api_key = self._sanitize_setting(llm_config.api_key)
-                api_version = self._sanitize_setting(llm_config.api_version)
-                deployment_name = self._sanitize_setting(llm_config.deployment_name)
-
-                if not api_key:
-                    msg = "Missing API key"
-                    raise ValueError(msg)
-
-                if not api_version:
-                    msg = "Missing API Version"
-                    raise ValueError(msg)
-
-                if not deployment_name:
-                    msg = "Missing Azure Deployment Name"
-                    raise ValueError(msg)
-
-                if not endpoint_url:
-                    msg = "Missing Azure Endpoint URL"
-                    raise ValueError(msg)
-
-                if not model_name:
-                    msg = "Missing model name"
-                    raise ValueError(msg)
-
-                os.environ["AZURE_OPENAI_API_KEY"] = api_key
-                os.environ["AZURE_OPENAI_ENDPOINT"] = endpoint_url
-                os.environ["OPENAI_API_VERSION"] = api_version
-
-                return init_chat_model(
-                    f"azure_openai:{model_name}",
-                    azure_deployment=deployment_name,
-                    temperature=0,
-                )
-
-            msg = f"Provider {llm_config.provider} not supported yet"
-            raise ValueError(msg)
-
-    def _sanitize_setting(self, value: str | None) -> str:
-        """Normalize persisted setting values by removing control chars."""
-        if not value:
-            return ""
-
-        return str(value).replace("\r", "").replace("\n", "").replace("\t", "").strip()
+            return build_chat_model(llm_config)

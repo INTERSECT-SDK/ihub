@@ -68,6 +68,10 @@ class Broker(BrokerBase, table=True):
         alias="orchestratorApiKey",
         sa_column=Column("orchestratorApiKey"),
     )
+    # Creator of the row. Only the owner may modify a global (project-less) broker.
+    owner_id: UUID | None = Field(
+        default=None, foreign_key="authorizeduser.id", nullable=True, ondelete="SET NULL"
+    )
 
 
 class BrokerPublic(BrokerBase):

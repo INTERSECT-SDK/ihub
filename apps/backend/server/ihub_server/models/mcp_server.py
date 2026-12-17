@@ -21,6 +21,10 @@ class MCPServer(MCPServerBase, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     token: str
+    # Creator of the row. Only the owner may modify a global (project-less) server.
+    owner_id: UUID | None = Field(
+        default=None, foreign_key="authorizeduser.id", nullable=True, ondelete="SET NULL"
+    )
 
 
 class MCPServerPublic(MCPServerBase):

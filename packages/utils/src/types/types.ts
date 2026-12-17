@@ -37,13 +37,16 @@ type FieldType =
   | 'multiselect'
   | 'switch'
 
+/** A static value, or one computed from the current form values. */
+export type FieldValue<T> = T | ((formValues: Record<string, any>) => T)
+
 export interface FieldDef {
   name: string
-  label?: string
+  label?: FieldValue<string>
   type?: FieldType
   hidden?: boolean | ((formValues: Record<string, any>) => boolean)
-  placeholder?: string
-  required?: boolean
+  placeholder?: FieldValue<string>
+  required?: FieldValue<boolean>
   options?: string[] | { label: string; value: string }[]
   multiSelect?: boolean
   searchable?: boolean

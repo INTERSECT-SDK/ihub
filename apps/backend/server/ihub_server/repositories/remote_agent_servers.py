@@ -10,6 +10,7 @@ from ihub_server.models import (
     RemoteAgentServerCreate,
     RemoteAgentServerUpdate,
 )
+from ihub_server.repositories.projects import accessible_project_ids
 
 
 def list_remote_agents(session: Session, offset: int, limit: int) -> list[RemoteAgentServer]:
@@ -31,6 +32,25 @@ def list_remote_agents_for_project(
             .offset(offset)
             .limit(limit)
         ).all(),
+    )
+
+
+def list_remote_agent_servers_for_user(
+    session: Session,
+    user_id: UUID,
+    offset: int,
+    limit: int,
+    project_id: UUID | None = None,
+) -> list[RemoteAgentServer]:
+    """List servers in projects the user can access, optionally for one project."""
+    statement = select(RemoteAgentServer).where(
+        RemoteAgentServer.project_id.in_(accessible_project_ids(user_id))  # type: ignore[union-attr]
+    )
+    if project_id is not None:
+        statement = statement.where(RemoteAgentServer.project_id == project_id)
+    return cast(
+        list[RemoteAgentServer],
+        session.exec(statement.offset(offset).limit(limit)).all(),
     )
 
 

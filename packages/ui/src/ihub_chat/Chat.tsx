@@ -46,6 +46,8 @@ import { useChatScroll } from './useChatScroll'
 import { useChatSocket } from './useChatSocket'
 
 interface ChatProps {
+  /** Project that scopes which agents can be chosen for this chat. */
+  projectId: string
   chatData: ChatData
   currentUser: UserProfile
   setDocumentContent?: (
@@ -64,6 +66,7 @@ interface ChatProps {
  * responses, and persistence callbacks for edited chat data.
  */
 export default function Chat({
+  projectId,
   chatData,
   currentUser,
   setDocumentContent,
@@ -112,6 +115,7 @@ export default function Chat({
     handleGroupAgentChange,
     startRoom,
   } = useChatAgents({
+    projectId,
     participants: chatDataState.participants,
     setParticipants,
   })

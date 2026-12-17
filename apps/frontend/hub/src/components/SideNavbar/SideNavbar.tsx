@@ -131,8 +131,12 @@ const fetchBrokers = async (url: string): Promise<Broker[]> => {
  */
 const fetchMCPServers = async (url: string): Promise<MCPServer[]> => {
   const response = await fetch(url)
-  const mcpServers = await response.json()
-  return mcpServers as MCPServer[]
+  if (!response.ok) {
+    return []
+  }
+
+  const payload: unknown = await response.json()
+  return Array.isArray(payload) ? (payload as MCPServer[]) : []
 }
 
 /**

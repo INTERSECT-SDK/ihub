@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from ihub_server.api.deps import (
-    PrincipalDep,
+    CurrentUserIdDep,
     get_broker_connection_service,
     get_broker_orchestrator_health_service,
     get_broker_service,
@@ -20,8 +20,10 @@ from ihub_server.models import (
     OrchestratorHealth,
 )
 from ihub_server.services.errors import (
+    BadRequestError,
     BrokerConnectionError,
     ConflictError,
+    ForbiddenError,
     NotFoundError,
 )
 
@@ -49,7 +51,7 @@ _log = logging.getLogger("ihub-server")
     response_model=list[BrokerPublic],
 )
 def read_brokers(
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     broker_service: "BrokerService" = broker_service_dep,
     offset: int = 0,
     limit: Annotated[int, Query(le=100)] = 100,
@@ -58,7 +60,12 @@ def read_brokers(
     """
     Query database and return list of known brokers.
     """
-    return broker_service.list_brokers(offset, limit, project_id)
+    try:
+        return broker_service.list_brokers_for_user(offset, limit, user_id, project_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @router.get(
@@ -70,14 +77,14 @@ def read_brokers(
 )
 def read_broker(
     broker_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     broker_service: "BrokerService" = broker_service_dep,
 ):
     """
     Query database and return single broker.
     """
     try:
-        return broker_service.get_broker(broker_id)
+        return broker_service.get_broker_for_user(broker_id, user_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -91,11 +98,13 @@ def read_broker(
 )
 async def read_orchestrator_health(
     broker_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
+    broker_service: "BrokerService" = broker_service_dep,
     health_service: "BrokerOrchestratorHealthService" = broker_orchestrator_health_service_dep,
 ) -> OrchestratorHealth:
     """Probe the configured orchestrator without changing persisted broker state."""
     try:
+        broker_service.get_broker_for_user(broker_id, user_id)
         status = await health_service.check(broker_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -111,13 +120,18 @@ async def read_orchestrator_health(
 )
 def create_broker(
     broker: BrokerCreate,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     broker_service: "BrokerService" = broker_service_dep,
 ):
     """
     Create and save broker to database.
     """
-    return broker_service.create_broker(broker)
+    try:
+        return broker_service.create_broker_for_user(broker, user_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @router.patch(
@@ -130,16 +144,20 @@ def create_broker(
 def update_broker(
     broker_id: int,
     broker: BrokerUpdate,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     broker_service: "BrokerService" = broker_service_dep,
 ) -> Broker:
     """
     Create and save broker to database.
     """
     try:
-        return broker_service.update_broker(broker_id, broker)
+        return broker_service.update_broker_for_user(broker_id, broker, user_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except BadRequestError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.delete(
@@ -150,16 +168,18 @@ def update_broker(
 )
 def delete_broker(
     broker_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     broker_service: "BrokerService" = broker_service_dep,
 ):
     """
     Delete broker from the database.
     """
     try:
-        broker_service.delete_broker(broker_id)
+        broker_service.delete_broker_for_user(broker_id, user_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     return {"ok": True}
 
 
@@ -173,18 +193,22 @@ def delete_broker(
 def connect_broker(
     req: Request,
     broker_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
+    broker_service: "BrokerService" = broker_service_dep,
     connection_service: "BrokerConnectionService" = broker_connection_service_dep,
 ):
     """
     Connect to a broker and begin receiving messages (e.g. lifecyle messages).
     """
     try:
+        broker_service.require_modify_for_user(broker_id, user_id)
         updated_broker = connection_service.connect_broker(
             broker_id, req.app.state.intersect_clients
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ConflictError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except BrokerConnectionError as exc:
@@ -208,18 +232,22 @@ def connect_broker(
 def disconnect_broker(
     req: Request,
     broker_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
+    broker_service: "BrokerService" = broker_service_dep,
     connection_service: "BrokerConnectionService" = broker_connection_service_dep,
 ):
     """
     Connect to a broker and begin receiving messages (e.g. lifecyle messages).
     """
     try:
+        broker_service.require_modify_for_user(broker_id, user_id)
         updated_broker = connection_service.disconnect_broker(
             broker_id, req.app.state.intersect_clients
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ConflictError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

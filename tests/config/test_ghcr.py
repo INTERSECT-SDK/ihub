@@ -50,7 +50,7 @@ def isolated_environment() -> dict[str, str]:
 
 @unittest.skipUnless(shutil.which("docker"), "Docker Compose CLI is required")
 class ComposePublicURLTests(unittest.TestCase):
-    def resolve(
+    def resolve_config(
         self,
         directory: Path,
         variables: dict[str, str],
@@ -85,7 +85,26 @@ class ComposePublicURLTests(unittest.TestCase):
             timeout=30,
             check=True,
         )
-        return json.loads(result.stdout)["services"]
+        return json.loads(result.stdout)
+
+    def resolve(
+        self,
+        directory: Path,
+        variables: dict[str, str],
+        *,
+        example: bool = False,
+        compose: str = "docker-compose.ghcr.yml",
+        overlay: str | None = None,
+        env_text: str | None = None,
+    ) -> dict:
+        return self.resolve_config(
+            directory,
+            variables,
+            example=example,
+            compose=compose,
+            overlay=overlay,
+            env_text=env_text,
+        )["services"]
 
     def test_mcp_healthcheck_requires_local_build_overlay(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -364,6 +383,37 @@ class ComposePublicURLTests(unittest.TestCase):
                             "JUPYTER_PUBLIC_URL"
                         ],
                         "http://localhost:8080/ijupyterhub",
+                    )
+
+    def test_spawner_shared_volumes_have_fixed_host_names(self) -> None:
+        expected_names = {
+            "ihub_projects": "ihub-services_ihub_projects",
+            "ihub_jupyter_single_user_config": (
+                "ihub-services_ihub_jupyter_single_user_config"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for compose in COMPOSE_VARIANTS:
+                with self.subTest(compose=compose):
+                    config = self.resolve_config(
+                        Path(directory), {}, example=True, compose=compose
+                    )
+                    for volume, expected_name in expected_names.items():
+                        self.assertEqual(
+                            config["volumes"][volume]["name"], expected_name
+                        )
+
+                    init_volumes = config["services"]["projects-volume-init"][
+                        "volumes"
+                    ]
+                    projects_mount = next(
+                        volume
+                        for volume in init_volumes
+                        if volume["target"] == "/projects"
+                    )
+                    self.assertEqual(
+                        config["volumes"][projects_mount["source"]]["name"],
+                        expected_names["ihub_projects"],
                     )
 
     def test_published_healthcheck_only_falls_back_on_404(self) -> None:

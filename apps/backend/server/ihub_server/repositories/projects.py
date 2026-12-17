@@ -1,6 +1,6 @@
 """Repository helpers for Project and ProjectPermission CRUD operations."""
 
-from typing import cast
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import delete
@@ -23,17 +23,24 @@ from ihub_server.models import (
 )
 
 
-def list_projects_for_user(session: Session, user_id: UUID) -> list[Project]:
-    """Return all projects the user owns or has explicit permission on, plus public ones."""
+def accessible_project_ids(user_id: UUID) -> Any:
+    """Build a subquery of ids for projects the user owns, is permitted on, or are public."""
     permitted_project_ids = select(ProjectPermission.project_id).where(
         ProjectPermission.user_id == user_id
     )
-    statement = select(Project).where(
+    return select(Project.id).where(
         or_(
             Project.owner_id == user_id,
             Project.id.in_(permitted_project_ids),  # type: ignore[attr-defined]
             Project.visibility == ProjectVisibility.PUBLIC,
         )
+    )
+
+
+def list_projects_for_user(session: Session, user_id: UUID) -> list[Project]:
+    """Return all projects the user owns or has explicit permission on, plus public ones."""
+    statement = select(Project).where(
+        Project.id.in_(accessible_project_ids(user_id))  # type: ignore[attr-defined]
     )
     return cast(list[Project], session.exec(statement).all())
 

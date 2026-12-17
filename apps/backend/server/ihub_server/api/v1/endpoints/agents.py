@@ -7,9 +7,9 @@ from uuid import UUID  # noqa: TC003
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ihub_server.api.deps import PrincipalDep, get_agent_service
+from ihub_server.api.deps import CurrentUserIdDep, get_agent_service
 from ihub_server.models import AgentCreate, AgentPublic, AgentUpdate
-from ihub_server.services.errors import NotFoundError
+from ihub_server.services.errors import ForbiddenError, NotFoundError
 
 if TYPE_CHECKING:
     from ihub_server.services.agents import AgentService
@@ -22,21 +22,29 @@ agent_service_dep = Depends(get_agent_service)
 @router.get(
     "/",
     tags=["Agents"],
-    description="Get list of Agent definitions.",
+    description=(
+        "Get the Agent definitions the caller may access. "
+        "When project_id is given, only that project's agents are returned."
+    ),
     response_description="List of Agents",
     response_model=list[AgentPublic],
 )
 def read_agents(
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     agent_service: AgentService = agent_service_dep,
     offset: int = 0,
     limit: Annotated[int, Query(le=100)] = 100,
     project_id: UUID | None = None,
 ):
     """
-    Query database and return list of known agents.
+    Query database and return the agents visible to the caller.
     """
-    return agent_service.list_agents(offset, limit, project_id)
+    try:
+        return agent_service.list_agents_for_user(user_id, offset, limit, project_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @router.get(
@@ -48,14 +56,14 @@ def read_agents(
 )
 def read_agent(
     agent_id: UUID,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     agent_service: AgentService = agent_service_dep,
 ):
     """
-    Query database and return one agent by id.
+    Query database and return one agent by id, if the caller may see it.
     """
     try:
-        return agent_service.get_agent(agent_id)
+        return agent_service.get_agent_for_user(agent_id, user_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -63,19 +71,24 @@ def read_agent(
 @router.post(
     "/",
     tags=["Agents"],
-    description="Add a new Agent definition.",
+    description="Add a new Agent definition owned by the caller.",
     response_description="The created Agent.",
     response_model=AgentPublic,
 )
 def create_agent(
     agent: AgentCreate,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     agent_service: AgentService = agent_service_dep,
 ):
     """
-    Add a new Agent to the database.
+    Add a new Agent to the database. The owner is always the caller.
     """
-    return agent_service.create_agent(agent)
+    try:
+        return agent_service.create_agent_for_user(agent, user_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @router.delete(
@@ -85,16 +98,18 @@ def create_agent(
 )
 def delete_agent(
     agent_id: UUID,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     agent_service: AgentService = agent_service_dep,
 ):
     """
     Delete an Agent from the database.
     """
     try:
-        agent_service.delete_agent(agent_id)
+        agent_service.delete_agent_for_user(agent_id, user_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     return {"detail": "Agent deleted."}
 
 
@@ -108,13 +123,15 @@ def delete_agent(
 def update_agent(
     agent_id: UUID,
     agent_update: AgentUpdate,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     agent_service: AgentService = agent_service_dep,
 ):
     """
     Update an Agent in the database.
     """
     try:
-        return agent_service.update_agent(agent_id, agent_update)
+        return agent_service.update_agent_for_user(agent_id, agent_update, user_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ForbiddenError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc

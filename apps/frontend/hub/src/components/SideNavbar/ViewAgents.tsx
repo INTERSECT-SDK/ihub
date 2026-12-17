@@ -238,14 +238,18 @@ export default function DisplayAgents({ icon }: DisplayAgentsProps) {
   /* Fetch local custom agents */
   const { data: agents } = useSWR(agentsUrl, async (url: string) => {
     const response = await fetch(url)
-    const agents = await response.json()
-    return agents as Agent[]
+    if (!response.ok) {
+      return [] as Agent[]
+    }
+
+    const payload: unknown = await response.json()
+    return Array.isArray(payload) ? (payload as Agent[]) : []
   })
 
   const { data: llmServers } = useSWR(llmUrl, async (url: string) => {
     const response = await fetch(url)
-    const llms = await response.json()
-    return llms as LLMServer[]
+    if (!response.ok) return [] as LLMServer[]
+    return (await response.json()) as LLMServer[]
   })
 
   const { data: availableMcpTools } = useSWR(

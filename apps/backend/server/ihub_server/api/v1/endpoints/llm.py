@@ -6,9 +6,16 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from ihub_server.api.deps import PrincipalDep, get_llm_service
+from ihub_server.api.deps import CurrentUserIdDep, PrincipalDep, get_llm_service
 from ihub_server.models import LLMCreate, LLMPublic, LLMUpdate
-from ihub_server.services.errors import NotFoundError
+from ihub_server.models.llm_providers import PROVIDERS, ProviderSpec
+from ihub_server.services.errors import (
+    BadRequestError,
+    ForbiddenError,
+    NotFoundError,
+    ServiceError,
+)
+from ihub_server.services.llm_status import LLMStatus
 
 if TYPE_CHECKING:
     from ihub_server.services.llm import LLMService
@@ -18,24 +25,52 @@ router = APIRouter()
 llm_service_dep = Depends(get_llm_service)
 
 
+def _to_http_error(exc: ServiceError) -> HTTPException:
+    """Translate a service error into the matching HTTP error."""
+    if isinstance(exc, NotFoundError):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, ForbiddenError):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, BadRequestError):
+        return HTTPException(status_code=422, detail=str(exc))
+    raise exc
+
+
+@router.get(
+    "/providers",
+    tags=["LLM"],
+    description="Get the supported LLM providers and the connection fields each uses.",
+    response_description="List of LLM providers",
+    response_model=list[ProviderSpec],
+)
+def read_llm_providers(_principal: PrincipalDep):
+    """
+    Describe the providers an LLM can be configured with.
+    """
+    return list(PROVIDERS.values())
+
+
 @router.get(
     "/",
     tags=["LLM"],
-    description="Get list of LLMs.",
+    description="Get global LLMs, plus those of the given project.",
     response_description="List of LLMs",
     response_model=list[LLMPublic],
 )
 def read_llm(
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     llm_service: "LLMService" = llm_service_dep,
     offset: int = 0,
     limit: Annotated[int, Query(le=100)] = 100,
     project_id: UUID | None = None,
 ):
     """
-    Query database and return list of known brokers.
+    Return the LLMs visible to the user.
     """
-    return llm_service.list_llms(offset, limit, project_id)
+    try:
+        return llm_service.list_llms(offset, limit, user_id, project_id)
+    except ServiceError as exc:
+        raise _to_http_error(exc) from exc
 
 
 @router.post(
@@ -47,13 +82,37 @@ def read_llm(
 )
 def create_llm(
     llm: LLMCreate,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     llm_service: "LLMService" = llm_service_dep,
 ):
     """
     Add a new LLM to the database.
     """
-    return llm_service.create_llm(llm)
+    try:
+        return llm_service.create_llm(llm, user_id)
+    except ServiceError as exc:
+        raise _to_http_error(exc) from exc
+
+
+@router.get(
+    "/{llm_id}/status",
+    tags=["LLM"],
+    description="Probe an LLM server and report whether it is usable.",
+    response_description="Reachability of the LLM server",
+    response_model=LLMStatus,
+)
+def read_llm_status(
+    llm_id: int,
+    user_id: CurrentUserIdDep,
+    llm_service: "LLMService" = llm_service_dep,
+):
+    """
+    Check that the server is reachable, accepts its credentials and lists the model.
+    """
+    try:
+        return llm_service.get_llm_status(llm_id, user_id)
+    except ServiceError as exc:
+        raise _to_http_error(exc) from exc
 
 
 @router.delete(
@@ -63,16 +122,16 @@ def create_llm(
 )
 def delete_llm(
     llm_id: int,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     llm_service: "LLMService" = llm_service_dep,
 ):
     """
     Delete a LLM from the database.
     """
     try:
-        llm_service.delete_llm(llm_id)
-    except NotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        llm_service.delete_llm(llm_id, user_id)
+    except ServiceError as exc:
+        raise _to_http_error(exc) from exc
     return {"detail": "LLM deleted."}
 
 
@@ -86,16 +145,16 @@ def delete_llm(
 def update_llm(
     llm_id: int,
     llm_update: LLMUpdate,
-    _principal: PrincipalDep,
+    user_id: CurrentUserIdDep,
     llm_service: "LLMService" = llm_service_dep,
 ):
     """
     Update a LLM in the database.
     """
     try:
-        return llm_service.update_llm(llm_id, llm_update)
-    except NotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return llm_service.update_llm(llm_id, llm_update, user_id)
+    except ServiceError as exc:
+        raise _to_http_error(exc) from exc
 
 
 class ChatFeed(BaseModel):

@@ -27,12 +27,94 @@ from ihub_server.models import (
 )
 from ihub_server.repositories import remote_agent_servers as remote_agent_server_repository
 from ihub_server.repositories import remote_agents as remote_agent_repository
-from ihub_server.services.errors import NotFoundError
+from ihub_server.services.errors import ForbiddenError, NotFoundError
+from ihub_server.services.projects import ProjectService
 
 
 class RemoteAgentServerService:
     def __init__(self, session: Session) -> None:
         self._session = session
+        self._project_service = ProjectService(session)
+
+    # --- Access-controlled operations (use these from API handlers) ---
+
+    def list_remote_agent_servers_for_user(
+        self, user_id: UUID, offset: int, limit: int, project_id: UUID | None = None
+    ) -> list[RemoteAgentServer]:
+        """List servers in projects the user can access."""
+        if project_id is not None:
+            self._project_service.require_access(project_id, user_id)
+        return remote_agent_server_repository.list_remote_agent_servers_for_user(
+            self._session, user_id, offset, limit, project_id
+        )
+
+    def list_remote_agents_for_user(
+        self, user_id: UUID, offset: int, limit: int, project_id: UUID | None = None
+    ) -> list[RemoteAgent]:
+        """List discovered remote agents on servers in projects the user can access."""
+        if project_id is not None:
+            self._project_service.require_access(project_id, user_id)
+        return remote_agent_repository.list_remote_agents_for_user(
+            self._session, user_id, offset, limit, project_id
+        )
+
+    def get_remote_agent_server_for_user(
+        self, remote_agent_server_id: int, user_id: UUID, *, edit: bool = False
+    ) -> RemoteAgentServer:
+        """Return a server the user can access (or edit), else raise NotFoundError.
+
+        Servers without a project have no owner to attribute access to, so they are
+        treated as inaccessible. Inaccessible servers look the same as missing ones.
+        """
+        server = self.get_remote_agent(remote_agent_server_id)
+        if server.project_id is None:
+            msg = "Remote agent server not found"
+            raise NotFoundError(msg)
+        try:
+            self._project_service.require_access(server.project_id, user_id)
+        except ForbiddenError:
+            msg = "Remote agent server not found"
+            raise NotFoundError(msg) from None
+        if edit:
+            self._project_service.require_edit_access(server.project_id, user_id)
+        return server
+
+    def update_remote_agent_for_user(
+        self, remote_agent_server_id: int, updates: RemoteAgentServerUpdate, user_id: UUID
+    ) -> RemoteAgentServer:
+        """Update a server the user can edit; moving it needs edit access to the target."""
+        server = self.get_remote_agent_server_for_user(remote_agent_server_id, user_id, edit=True)
+        if "project_id" in updates.model_fields_set and updates.project_id != server.project_id:
+            if updates.project_id is None:
+                msg = "A remote agent server must belong to a project."
+                raise ForbiddenError(msg)
+            self._project_service.require_edit_access(updates.project_id, user_id)
+        return self.update_remote_agent(remote_agent_server_id, updates)
+
+    def create_remote_agent_for_user(
+        self, remote_agent: RemoteAgentServerCreate, user_id: UUID
+    ) -> RemoteAgentServer:
+        """Create a server inside a project the user can edit."""
+        if remote_agent.project_id is None:
+            msg = "A project is required to create a remote agent server."
+            raise ForbiddenError(msg)
+        self._project_service.require_edit_access(remote_agent.project_id, user_id)
+        return self.create_remote_agent(remote_agent)
+
+    def sync_all_remote_agents_for_user(self, user_id: UUID) -> dict[str, int]:
+        """Sync only the servers in projects the user can edit."""
+        synced_servers = 0
+        synced_agents = 0
+        for server in self.list_remote_agent_servers_for_user(user_id, 0, 1000):
+            if server.id is None or server.project_id is None:
+                continue
+            try:
+                self._project_service.require_edit_access(server.project_id, user_id)
+            except ForbiddenError:
+                continue
+            synced_agents += len(self.sync_remote_agents(server.id))
+            synced_servers += 1
+        return {"synced_servers": synced_servers, "synced_agents": synced_agents}
 
     def list_remote_agent_servers(self, offset: int, limit: int) -> list[RemoteAgentServer]:
         return remote_agent_server_repository.list_remote_agents(self._session, offset, limit)

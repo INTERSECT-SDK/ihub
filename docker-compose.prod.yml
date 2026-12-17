@@ -207,6 +207,8 @@ services:
       - "/var/run/docker.sock:/var/run/docker.sock:rw"
       # Bind Docker volume on host for JupyterHub database and cookie secrets
       - "ihub_jupyter_data:/data"
+      # Seeded from the image on first start, then mounted into user servers.
+      - "ihub_jupyter_single_user_config:/single_user_config"
     depends_on:
       projects-volume-init:
         condition: service_completed_successfully
@@ -314,7 +316,13 @@ volumes:
     driver: local
   ihub_jupyter_data:
     driver: local
+  # DockerSpawner mounts these by fixed host names. Keep the init job and
+  # spawned user containers on the same volumes regardless of project name.
+  ihub_jupyter_single_user_config:
+    name: ihub-services_ihub_jupyter_single_user_config
+    driver: local
   ihub_keycloak_data:
     driver: local
   ihub_projects:
+    name: ihub-services_ihub_projects
     driver: local

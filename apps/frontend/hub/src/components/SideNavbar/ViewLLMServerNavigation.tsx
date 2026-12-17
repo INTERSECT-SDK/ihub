@@ -8,7 +8,7 @@ import {
   Group,
   Text,
 } from '@mantine/core'
-import { useEffect, useState, ReactNode } from 'react'
+import { useMemo, useState, ReactNode } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { useAtomValue } from 'jotai'
 import {
@@ -18,74 +18,45 @@ import {
   SortDropdown,
 } from './ViewCommonComponents.tsx'
 import { selectedProjectIdAtom } from '@/atoms/global.ts'
-import { LLMServer } from '@ihub/utils/types/chat'
-import { FieldDef } from '@ihub/utils/types/types'
+import {
+  LLMProviderSpec,
+  LLMServer,
+  LLMServerStatus,
+} from '@ihub/utils/types/chat'
 import { IHubIconEdit, IHubIconTrash } from '@ihub/utils/icons'
+import { buildLLMFields } from './llm-provider-fields.ts'
+import { deriveLLMStatus, LLM_STATUS_REFRESH_INTERVAL } from './llm-status.ts'
 
 interface DisplayLLMServerStatusProps {
   icon: ReactNode
 }
 
-const defaultLLMFields: FieldDef[] = [
-  {
-    name: 'label',
-    label: 'Name',
-    type: 'text',
-    placeholder: 'Enter a label for the LLM server',
-    required: true,
-  },
-  {
-    name: 'url',
-    label: 'URL',
-    type: 'text',
-    placeholder: 'Enter the LLM server URL',
-    required: true,
-  },
-  {
-    name: 'provider',
-    label: 'LLM Provider',
-    type: 'select',
-    options: ['ollama', 'azure'],
-    placeholder: 'Select provider from list',
-    required: true,
-  },
-  {
-    name: 'model',
-    label: 'Model',
-    type: 'text',
-    placeholder: 'Enter the LLM model name',
-    required: true,
-  },
-  {
-    name: 'api_key',
-    label: 'API Key',
-    type: 'password',
-    placeholder: 'Enter LLM server API key',
-    required: false,
-  },
-  {
-    name: 'api_version',
-    label: 'API Version',
-    type: 'text',
-    placeholder: 'Version (e.g. 2024-12-01-preview)',
-    required: true,
-    hidden: (formValues) => formValues.provider !== 'azure',
-  },
-  {
-    name: 'deployment_name',
-    label: 'Deployment Name',
-    type: 'text',
-    placeholder: 'Enter name found in Deployment Info',
-    required: true,
-    hidden: (formValues) => formValues.provider !== 'azure',
-  },
-]
+type LLMSortKey = 'label' | 'provider'
+
+const LLM_SORT_OPTIONS: LLMSortKey[] = ['label', 'provider']
+
+async function fetchJson<T>(url: string): Promise<T> {
+  const response = await fetch(url)
+  if (!response.ok) {
+    throw new Error(`Request to ${url} failed with ${response.status}`)
+  }
+  return (await response.json()) as T
+}
+
+/** Reads the `detail` of an API error response, falling back to a message. */
+async function readErrorDetail(response: Response, fallback: string) {
+  try {
+    const body = await response.json()
+    return typeof body?.detail === 'string' ? body.detail : fallback
+  } catch {
+    return fallback
+  }
+}
 
 export default function DisplayLLMServerStatus({
   icon,
 }: DisplayLLMServerStatusProps) {
   const [sortBy, setSortBy] = useState<string | null>(null)
-  const [sortedLLMs, setSortedLLMs] = useState<LLMServer[]>([])
   const [addLLMServer, setAddLLMServer] = useState<boolean>(false)
 
   const [isError, setIsError] = useState(false)
@@ -105,16 +76,43 @@ export default function DisplayLLMServerStatus({
   /* Fetch LLM information from server */
   const { data: llms } = useSWR(llmUrl, async (url: string) => {
     const response = await fetch(url)
-    const llms = await response.json()
-    return llms as LLMServer[]
+    if (!response.ok) return [] as LLMServer[]
+    return (await response.json()) as LLMServer[]
   })
 
-  useEffect(() => {
-    if (sortBy !== null) {
-      const sorted = llms?.sort((a, b) => (a[sortBy] > b[sortBy] ? 1 : -1))
-      setSortedLLMs(sorted || [])
+  /* Providers the backend supports, and the fields each one uses */
+  const { data: providers, error: providersError } = useSWR(
+    '/api/v1/llm/providers',
+    fetchJson<LLMProviderSpec[]>,
+  )
+  const createFields = useMemo(
+    () => buildLLMFields(providers ?? [], 'create'),
+    [providers],
+  )
+  const editFields = useMemo(
+    () => buildLLMFields(providers ?? [], 'edit'),
+    [providers],
+  )
+  /* Edit forms keep a retired provider in the select only for servers using it */
+  const editFieldsByProvider = useMemo(
+    () =>
+      Object.fromEntries(
+        (providers ?? []).map((provider) => [
+          provider.id,
+          buildLLMFields(providers ?? [], 'edit', provider.id),
+        ]),
+      ),
+    [providers],
+  )
+
+  /* Sort a copy: SWR data is shared and must not be mutated */
+  const sortedLLMs = useMemo(() => {
+    if (!llms || !LLM_SORT_OPTIONS.includes(sortBy as LLMSortKey)) {
+      return llms
     }
-  }, [sortBy, llms])
+    const key = sortBy as LLMSortKey
+    return [...llms].sort((a, b) => (a[key] ?? '').localeCompare(b[key] ?? ''))
+  }, [llms, sortBy])
 
   /**
    * Send a request to delete an LLM server.
@@ -124,38 +122,61 @@ export default function DisplayLLMServerStatus({
     const response = await fetch(`/api/v1/llm/${llmID}`, {
       method: 'DELETE',
     })
-    console.log(response)
 
     if (!response.ok) {
+      setIsSuccess(false)
       setIsError(true)
-      setErrorMsg('Error: LLM Not Deleted')
+      setErrorMsg(
+        await readErrorDetail(response, 'Error: LLM server not deleted'),
+      )
     } else {
       mutate(llmUrl)
+      setIsError(false)
       setIsSuccess(true)
-      setSuccessMsg('LLM Deleted Successfully')
+      setSuccessMsg('LLM server deleted')
     }
   }
 
   return (
     <>
-      <AddConnectionButton
-        serverType={'LLM server'}
-        handleClick={() => setAddLLMServer(!addLLMServer)}
-        fields={defaultLLMFields}
-        url={'/api/v1/llm'}
-        expand={addLLMServer}
-        buttonLabel='Create new LLM server'
-        formTitle='Create new LLM server'
-      />
+      {/* The form captures its initial values on mount, so wait for the fields. */}
+      {providers && (
+        <AddConnectionButton
+          serverType={'LLM server'}
+          handleClick={() => setAddLLMServer(!addLLMServer)}
+          fields={createFields}
+          url={'/api/v1/llm'}
+          expand={addLLMServer}
+          buttonLabel='Create new LLM server'
+          formTitle='Create new LLM server'
+        />
+      )}
 
-      <SortDropdown options={['status', 'label']} setSortBy={setSortBy} />
+      {providersError && (
+        <Text size='sm' c='red' mx='sm'>
+          Unable to load LLM providers. Refresh to try again.
+        </Text>
+      )}
+
+      {isError && (
+        <Text size='sm' c='red' mx='sm'>
+          {errorMsg}
+        </Text>
+      )}
+      {isSuccess && (
+        <Text size='sm' c='green' mx='sm'>
+          {successMsg}
+        </Text>
+      )}
+
+      <SortDropdown options={LLM_SORT_OPTIONS} setSortBy={setSortBy} />
 
       <Accordion mx={'sm'} variant='separated' radius={'md'}>
-        {llms?.map((llm) => (
+        {sortedLLMs?.map((llm) => (
           <AccordionItem
             mt={0}
-            key={`server_type_${llm.label}`}
-            value={llm.label || 'No Name'}
+            key={`server_type_${llm.id}`}
+            value={String(llm.id)}
           >
             <AccordionControl icon={icon}>
               <LLMServerItem server={llm} />
@@ -185,7 +206,11 @@ export default function DisplayLLMServerStatus({
               </Group>
 
               <Divider my='sm' />
-              <Text size='sm'>Provider: {llm.provider}</Text>
+              <Text size='sm'>
+                Provider:{' '}
+                {providers?.find((provider) => provider.id === llm.provider)
+                  ?.label ?? llm.provider}
+              </Text>
               <Text size='sm'>Model: {llm.model}</Text>
               {llm.api_version && (
                 <Text size='sm'>Version: {llm.api_version}</Text>
@@ -194,15 +219,18 @@ export default function DisplayLLMServerStatus({
                 <Text size='sm'>Deployment: {llm.deployment_name}</Text>
               )}
             </AccordionPanel>
-            {editId && editId === (llm.id as number) && (
+            {providers && editId && editId === (llm.id as number) && (
               <AccordionPanel>
                 <EditConnection
                   serverType={'LLM server'}
                   handleClick={() => setEditId(null)}
-                  fields={defaultLLMFields}
+                  fields={editFieldsByProvider[llm.provider] ?? editFields}
                   url={'/api/v1/llm/' + editId}
                   currentValues={llm}
-                  onSuccess={() => mutate(llmUrl)}
+                  onSuccess={() => {
+                    mutate(llmUrl)
+                    mutate(`/api/v1/llm/${llm.id}/status`)
+                  }}
                 />
               </AccordionPanel>
             )}
@@ -221,20 +249,17 @@ interface LLMServerItemProps {
 }
 
 function LLMServerItem({ server }: LLMServerItemProps) {
-  /* TODO send a test chat to LLM */
-  // const { data, error, isLoading } = useSWR(
-  //   `${server.url}/api/generate`,
-  //   fetcher,
-  // )
-
-  const status = 'connected' // temporary
-  // if (isLoading) {
-  //   status = 'connecting'
-  // } else if (error) {
-  //   status = 'failed'
-  // } else if (data) {
-  //   status = 'connected'
-  // }
+  /* The backend probes the server: reachable, key accepted, model present. */
+  const { data, error } = useSWR(
+    `/api/v1/llm/${server.id}/status`,
+    fetchJson<LLMServerStatus>,
+    {
+      refreshInterval: LLM_STATUS_REFRESH_INTERVAL,
+      revalidateOnFocus: false,
+      shouldRetryOnError: false,
+    },
+  )
+  const { status, tooltip } = deriveLLMStatus(data, error)
 
   return (
     <>
@@ -242,6 +267,7 @@ function LLMServerItem({ server }: LLMServerItemProps) {
         url={`${server.url}`}
         label={server.label}
         status={status}
+        statusTooltip={tooltip}
       />
     </>
   )

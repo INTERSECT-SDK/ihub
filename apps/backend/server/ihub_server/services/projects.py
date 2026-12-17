@@ -317,6 +317,10 @@ class ProjectService:
         perm = project_repository.get_permission(self._session, project_id, user_id)
         return perm.access_level if perm else None
 
+    def require_access(self, project_id: UUID, user_id: UUID) -> None:
+        """Require ownership, an explicit permission, or a public project."""
+        self.get_project(project_id, user_id)
+
     def require_edit_access(self, project_id: UUID, user_id: UUID) -> None:
         """Require ownership or an explicit edit permission for a project."""
         project = project_repository.get_project(self._session, project_id)
