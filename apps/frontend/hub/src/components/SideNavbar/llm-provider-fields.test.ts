@@ -67,8 +67,17 @@ const isHidden = (name: string, values: Record<string, unknown>) => {
   return typeof hidden === 'function' ? hidden(values) : Boolean(hidden)
 }
 
-test('provider select is built from the backend providers', () => {
+test('provider select offers the backend providers except retired ones', () => {
   assert.deepEqual(field('provider').options, [
+    { label: 'OpenAI Compatible API', value: 'openai_compatible' },
+  ])
+})
+
+test('a server already using a retired provider keeps it in its edit form', () => {
+  const editFields = buildLLMFields(providers, 'edit', 'ollama')
+  const select = editFields.find((candidate) => candidate.name === 'provider')
+
+  assert.deepEqual(select?.options, [
     { label: 'Ollama', value: 'ollama' },
     { label: 'OpenAI Compatible API', value: 'openai_compatible' },
   ])

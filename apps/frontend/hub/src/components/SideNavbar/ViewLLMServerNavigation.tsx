@@ -93,6 +93,17 @@ export default function DisplayLLMServerStatus({
     () => buildLLMFields(providers ?? [], 'edit'),
     [providers],
   )
+  /* Edit forms keep a retired provider in the select only for servers using it */
+  const editFieldsByProvider = useMemo(
+    () =>
+      Object.fromEntries(
+        (providers ?? []).map((provider) => [
+          provider.id,
+          buildLLMFields(providers ?? [], 'edit', provider.id),
+        ]),
+      ),
+    [providers],
+  )
 
   /* Sort a copy: SWR data is shared and must not be mutated */
   const sortedLLMs = useMemo(() => {
@@ -213,7 +224,7 @@ export default function DisplayLLMServerStatus({
                 <EditConnection
                   serverType={'LLM server'}
                   handleClick={() => setEditId(null)}
-                  fields={editFields}
+                  fields={editFieldsByProvider[llm.provider] ?? editFields}
                   url={'/api/v1/llm/' + editId}
                   currentValues={llm}
                   onSuccess={() => {

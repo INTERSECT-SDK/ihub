@@ -11,17 +11,26 @@ const PROVIDER_FIELD_ORDER: LLMProviderField['name'][] = [
 ]
 
 /**
+ * Providers no longer offered when adding or switching to a server. The backend
+ * still supports them, so servers already using one keep working and keep it
+ * in their own edit form.
+ */
+const RETIRED_PROVIDER_IDS = ['ollama']
+
+/**
  * Builds the LLM server form from the providers the backend supports.
  *
  * Each connection field appears once. Its label, hint, requiredness and
  * visibility follow the selected provider, so adding a provider on the backend
  * needs no change here. When editing, secret fields are never required because
  * a blank one keeps the stored value. With no provider selected, only the fields every
- * provider uses are shown.
+ * provider uses are shown. Retired providers are left out of the provider
+ * select unless `currentProvider` names one, so an existing server keeps its own.
  */
 export function buildLLMFields(
   providers: LLMProviderSpec[],
   mode: 'create' | 'edit' = 'create',
+  currentProvider?: string,
 ): FieldDef[] {
   const providerField = (
     providerId: unknown,
@@ -80,10 +89,16 @@ export function buildLLMFields(
       name: 'provider',
       label: 'LLM Provider',
       type: 'select',
-      options: providers.map((provider) => ({
-        label: provider.label,
-        value: provider.id,
-      })),
+      options: providers
+        .filter(
+          (provider) =>
+            !RETIRED_PROVIDER_IDS.includes(provider.id) ||
+            provider.id === currentProvider,
+        )
+        .map((provider) => ({
+          label: provider.label,
+          value: provider.id,
+        })),
       placeholder: 'Select provider from list',
       required: true,
     },
