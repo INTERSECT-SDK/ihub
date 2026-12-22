@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
-from ihub_server.api.deps import get_mcp_server_service
+from ihub_server.api.deps import CurrentUserIdDep, get_mcp_server_service
 
 if TYPE_CHECKING:
     from ihub_server.models import MCPServer
@@ -72,14 +72,15 @@ async def _list_tools_for_server(mcp_server: MCPServer) -> list[dict[str, Any]]:
 @router.get(
     "/",
     tags=["Tools"],
-    description="Get tool options from all configured MCP servers.",
+    description="Get tool options from the MCP servers the caller can access.",
     response_description="List of MCP tool options",
     response_model=list[dict[str, Any]],
 )
 async def read_all_mcp_tools(
+    user_id: CurrentUserIdDep,
     mcp_service: MCPServerService = mcp_service_dep,
 ) -> list[dict[str, Any]]:
-    mcp_servers = mcp_service.list_mcp_servers(offset=0, limit=1000)
+    mcp_servers = mcp_service.list_mcp_servers(offset=0, limit=1000, user_id=user_id)
     if not mcp_servers:
         return []
 

@@ -10,7 +10,12 @@ import {
 import type { FieldDef } from '@ihub/utils/types/types'
 
 import { FORM_CONTROL_RADIUS } from './constants'
-import { getNestedValue, isSecretField, isTextSecretField } from './form-values'
+import {
+  getNestedValue,
+  isSecretField,
+  isTextSecretField,
+  resolveFieldValue,
+} from './form-values'
 import { ToolsSelector } from './ToolsSelector'
 import {
   type ConnectionFormValues,
@@ -45,6 +50,9 @@ export function DynamicField({
   const textSecretField = isTextSecretField(field, serverType)
   const secretField = isSecretField(field, serverType)
   const passwordField = field.type === 'password' && !textSecretField
+  const label = resolveFieldValue(field.label, form.values)
+  const placeholder = resolveFieldValue(field.placeholder, form.values)
+  const required = resolveFieldValue(field.required, form.values)
 
   if (field.type === 'switch') {
     const fieldValue = getNestedValue(form.values, field.name)
@@ -52,7 +60,7 @@ export function DynamicField({
     return (
       <Switch
         key={field.name}
-        label={field.label}
+        label={label}
         my={'sm'}
         checked={isChecked}
         onChange={(event) => {
@@ -70,9 +78,9 @@ export function DynamicField({
     return (
       <Textarea
         key={field.name}
-        label={field.label}
-        placeholder={field.placeholder}
-        required={field.required}
+        label={label}
+        placeholder={placeholder}
+        required={required}
         my={'sm'}
         radius={FORM_CONTROL_RADIUS}
         minRows={sysPromptField ? 15 : 3}
@@ -103,7 +111,7 @@ export function DynamicField({
       return (
         <Box key={field.name} my='sm'>
           <Text size='sm' fw={500} mb={1}>
-            {field.label}
+            {label}
           </Text>
           <ToolsSelector
             tools={tools}
@@ -117,9 +125,9 @@ export function DynamicField({
     return (
       <MultiSelect
         key={field.name}
-        label={field.label}
-        placeholder={field.placeholder}
-        required={field.required}
+        label={label}
+        placeholder={placeholder}
+        required={required}
         my={'sm'}
         radius={FORM_CONTROL_RADIUS}
         data={fieldOptions as FieldOption[]}
@@ -134,9 +142,9 @@ export function DynamicField({
     return (
       <Select
         key={field.name}
-        label={field.label}
-        placeholder={field.placeholder}
-        required={field.required}
+        label={label}
+        placeholder={placeholder}
+        required={required}
         my={'sm'}
         radius={FORM_CONTROL_RADIUS}
         data={fieldOptions as FieldOption[]}
@@ -149,11 +157,9 @@ export function DynamicField({
   return (
     <TextInput
       key={field.name}
-      label={field.label}
-      placeholder={
-        field.type === 'password' ? 'keep unchanged' : field.placeholder
-      }
-      required={field.required}
+      label={label}
+      placeholder={field.type === 'password' ? 'keep unchanged' : placeholder}
+      required={required}
       my={'sm'}
       radius={FORM_CONTROL_RADIUS}
       type={passwordField ? 'password' : 'text'}

@@ -104,6 +104,20 @@ class ChatService:
     ) -> None:
         self._agent_service = agent_service
         self._remote_agent_service = remote_agent_service
+        self._user_scope: str | None = None
+
+    def bind_user(self, user_id: UUID) -> None:
+        """Scope conversation state (graphs, memory, remote threads) to one user.
+
+        Conversation ids come from the client, so without this two users sending the
+        same id would share cached graphs, memory and remote threads.
+        """
+        self._user_scope = str(user_id)
+
+    def _scoped_conversation_id(self, conversation_id: str) -> str:
+        if self._user_scope is None:
+            return conversation_id
+        return f"{self._user_scope}:{conversation_id}"
 
     def _require_remote_agent_service(self) -> RemoteAgentServerService:
         if self._remote_agent_service is None:
@@ -1378,9 +1392,8 @@ class ChatService:
             return ""
         return cls._stable_json(result)
 
-    @staticmethod
-    def _agui_context_key(remote_agent_server_id: int, conversation_id: str) -> str:
-        return f"{remote_agent_server_id}:{conversation_id}"
+    def _agui_context_key(self, remote_agent_server_id: int, conversation_id: str) -> str:
+        return f"{remote_agent_server_id}:{self._scoped_conversation_id(conversation_id)}"
 
     async def _stream_a2a_chat_events(
         self,
@@ -1853,12 +1866,11 @@ class ChatService:
         except (TypeError, ValueError):
             return repr(value)
 
-    @staticmethod
-    def _a2a_context_key(remote_agent_server_id: int, conversation_id: str) -> str:
-        return f"{remote_agent_server_id}:{conversation_id}"
+    def _a2a_context_key(self, remote_agent_server_id: int, conversation_id: str) -> str:
+        return f"{remote_agent_server_id}:{self._scoped_conversation_id(conversation_id)}"
 
     def clear_conversation(self, agent_id: UUID, conversation_id: str) -> None:
-        cache_prefix = f"{agent_id}:{conversation_id}"
+        cache_prefix = f"{agent_id}:{self._scoped_conversation_id(conversation_id)}"
         keys_to_delete = [
             cache_key
             for cache_key in graph_cache
@@ -2116,6 +2128,8 @@ class ChatService:
         arbitrary strings (e.g. "chat-..."). We preserve deterministic mapping
         so the same conversation id always targets the same remote thread.
         """
+        if self._user_scope is not None:
+            return str(uuid5(NAMESPACE_URL, self._scoped_conversation_id(conversation_id)))
         try:
             return str(UUID(conversation_id))
         except ValueError:
@@ -2816,6 +2830,7 @@ class ChatService:
     ) -> str:
         """Create a stable cache key that accounts for runtime overrides."""
         runtime_overrides = runtime_overrides or {}
+        conversation_id = self._scoped_conversation_id(conversation_id)
         supervisor_id = str(runtime_overrides.get("supervisor_agent_id", ""))
         participant_ids = runtime_overrides.get("participant_agent_ids", [])
         participant_key = ",".join(sorted(cast(list[str], participant_ids)))
@@ -2831,6 +2846,7 @@ class ChatService:
     ):
         runtime_overrides = runtime_overrides or {}
         cache_key = self._build_cache_key(agent_id, conversation_id, runtime_overrides)
+        conversation_id = self._scoped_conversation_id(conversation_id)
         if cache_key not in graph_cache:
             _log.info("Building graph for agent %s, conversation %s", agent_id, conversation_id)
             try:

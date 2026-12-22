@@ -46,6 +46,8 @@ export type ChatAgentOption = {
 }
 
 type UseChatAgentsOptions = {
+  /** Project whose agents and remote assistants may be selected. */
+  projectId: string
   participants: ChatParticipant[]
   setParticipants: (participants: ChatParticipant[]) => void
 }
@@ -58,6 +60,7 @@ type UseChatAgentsOptions = {
  * synchronization after a room is configured.
  */
 export function useChatAgents({
+  projectId,
   participants,
   setParticipants,
 }: UseChatAgentsOptions) {
@@ -72,18 +75,27 @@ export function useChatAgents({
   )
   const [roomConfigured, setRoomConfigured] = useState(false)
 
-  const { data: agents } = useSWR('/api/v1/agents', async (url: string) => {
-    const response = await fetch(url)
-    const agentList = await response.json()
-    return agentList as Agent[]
-  })
+  const projectQuery = `project_id=${encodeURIComponent(projectId)}`
 
-  const { data: remoteAssistants } = useSWR(
-    '/api/v1/remote_agent_servers/agents',
+  const { data: agents } = useSWR(
+    `/api/v1/agents?${projectQuery}`,
     async (url: string) => {
       const response = await fetch(url)
       if (!response.ok) {
-        return [] as RemoteAssistantOption[]
+        throw new Error(`Failed to load agents (${response.status})`)
+      }
+
+      const payload: unknown = await response.json()
+      return Array.isArray(payload) ? (payload as Agent[]) : []
+    },
+  )
+
+  const { data: remoteAssistants } = useSWR(
+    `/api/v1/remote_agent_servers/agents?${projectQuery}`,
+    async (url: string) => {
+      const response = await fetch(url)
+      if (!response.ok) {
+        throw new Error(`Failed to load remote agents (${response.status})`)
       }
 
       const payload: unknown = await response.json()

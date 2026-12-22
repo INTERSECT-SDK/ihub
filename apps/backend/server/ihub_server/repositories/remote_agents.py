@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from sqlmodel import Session, col, delete, select
 
-from ihub_server.models import RemoteAgent
+from ihub_server.models import RemoteAgent, RemoteAgentServer
+from ihub_server.repositories.projects import accessible_project_ids
+
+if TYPE_CHECKING:
+    from uuid import UUID
 
 
 def list_remote_agents(session: Session, offset: int, limit: int) -> list[RemoteAgent]:
@@ -15,6 +19,24 @@ def list_remote_agents(session: Session, offset: int, limit: int) -> list[Remote
         list[RemoteAgent],
         session.exec(select(RemoteAgent).offset(offset).limit(limit)).all(),
     )
+
+
+def list_remote_agents_for_user(
+    session: Session,
+    user_id: UUID,
+    offset: int,
+    limit: int,
+    project_id: UUID | None = None,
+) -> list[RemoteAgent]:
+    """List discovered agents on servers in projects the user can access."""
+    statement = (
+        select(RemoteAgent)
+        .join(RemoteAgentServer, col(RemoteAgent.remote_agent_id) == col(RemoteAgentServer.id))
+        .where(col(RemoteAgentServer.project_id).in_(accessible_project_ids(user_id)))
+    )
+    if project_id is not None:
+        statement = statement.where(col(RemoteAgentServer.project_id) == project_id)
+    return cast(list[RemoteAgent], session.exec(statement.offset(offset).limit(limit)).all())
 
 
 def list_remote_agents_for_remote_agent_server(

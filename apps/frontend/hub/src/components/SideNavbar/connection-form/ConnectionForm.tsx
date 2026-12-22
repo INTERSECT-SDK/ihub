@@ -7,7 +7,12 @@ import { mutate } from 'swr'
 
 import { selectedProjectIdAtom } from '@/atoms/global'
 
-import { FORM_CONTROL_RADIUS, PROJECT_SCOPED_RESOURCE_URLS } from './constants'
+import {
+  FORM_CONTROL_RADIUS,
+  GLOBAL_CAPABLE_RESOURCE_URLS,
+  PROJECT_SCOPED_RESOURCE_URLS,
+  type ResourceScope,
+} from './constants'
 import { DynamicField } from './DynamicField'
 import {
   buildInitialValues,
@@ -23,6 +28,20 @@ import {
   useQuickAddResources,
 } from './useQuickAddResources'
 import type { ConnectionFormProps, ConnectionFormValues } from './types'
+
+/** Reads the backend's `detail` message from a failed response, if present. */
+async function readErrorDetail(response: Response): Promise<string | null> {
+  try {
+    const body: unknown = await response.json()
+    if (body && typeof body === 'object' && 'detail' in body) {
+      const { detail } = body as { detail: unknown }
+      return typeof detail === 'string' ? detail : null
+    }
+  } catch {
+    // Non-JSON error bodies fall back to the generic message.
+  }
+  return null
+}
 
 /**
  * Renders the shared SideNavbar connection form for create and edit flows.
@@ -51,6 +70,16 @@ export function ConnectionForm({
   const [successMsg, setSuccessMsg] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const selectedProjectId = useAtomValue(selectedProjectIdAtom)
+  const supportsGlobalScope = GLOBAL_CAPABLE_RESOURCE_URLS.has(url)
+  const originalScope: ResourceScope =
+    mode === 'edit'
+      ? currentValues?.project_id
+        ? 'project'
+        : 'global'
+      : selectedProjectId
+        ? 'project'
+        : 'global'
+  const [scope, setScope] = useState<ResourceScope>(originalScope)
   const initialValues = useMemo(
     () => buildInitialValues(fields, currentValues),
     [currentValues, fields],
@@ -96,12 +125,21 @@ export function ConnectionForm({
     setErrorMsg('')
 
     const createBodyValues =
-      selectedProjectId && PROJECT_SCOPED_RESOURCE_URLS.has(submitUrl)
+      scope === 'project' &&
+      selectedProjectId &&
+      PROJECT_SCOPED_RESOURCE_URLS.has(submitUrl)
         ? { ...values, project_id: selectedProjectId }
         : values
+    const editBodyValues = buildSubmitValues(fields, values, true, serverType)
+    // Only send project_id when the scope was changed: null makes it global.
     const payload =
       mode === 'edit'
-        ? buildSubmitValues(fields, values, true, serverType)
+        ? scope === originalScope || !supportsGlobalScope
+          ? editBodyValues
+          : {
+              ...editBodyValues,
+              project_id: scope === 'global' ? null : selectedProjectId,
+            }
         : createBodyValues
 
     const response = await fetch(submitUrl, {
@@ -115,7 +153,11 @@ export function ConnectionForm({
     setIsLoading(false)
 
     if (response.status === 200) {
-      mutate(submitUrl)
+      mutate(
+        (key) => typeof key === 'string' && key.startsWith(submitUrl),
+        undefined,
+        { revalidate: true },
+      )
       if (selectedProjectId && PROJECT_SCOPED_RESOURCE_URLS.has(submitUrl)) {
         mutate(`${submitUrl}?project_id=${selectedProjectId}`)
       }
@@ -128,12 +170,13 @@ export function ConnectionForm({
       )
       handleClick()
     } else {
-      setIsError(true)
-      setErrorMsg(
+      const detail = await readErrorDetail(response)
+      const fallback =
         mode === 'edit'
           ? `Error updating ${serverType}`
-          : `Error adding ${serverType}`,
-      )
+          : `Error adding ${serverType}`
+      setIsError(true)
+      setErrorMsg(detail ? `${fallback}: ${detail}` : fallback)
     }
   }
 
@@ -175,6 +218,19 @@ export function ConnectionForm({
     )
     setIsError(false)
     setErrorMsg('')
+  }
+
+  /**
+   * Switches between project and global scope.
+   *
+   * Agents are only visible to everyone when public, so choosing global scope
+   * for an agent also sets its visibility to public.
+   */
+  function handleScopeChange(nextScope: ResourceScope) {
+    setScope(nextScope)
+    if (nextScope === 'global' && url === '/api/v1/agents') {
+      form.setFieldValue('visibility', 'public')
+    }
   }
 
   const title =
@@ -231,6 +287,32 @@ export function ConnectionForm({
               {quickAddOptions.length > 0
                 ? 'This prefills the form from another project. Secret fields like passwords, API keys, and tokens are not copied.'
                 : 'Create resources in another accessible project first, then they will appear here for quick add.'}
+            </Text>
+          </>
+        )}
+
+        {supportsGlobalScope && (
+          <>
+            <Select
+              label='Available to'
+              data={[
+                {
+                  value: 'project',
+                  label: 'This project only',
+                  disabled: !selectedProjectId && originalScope !== 'project',
+                },
+                { value: 'global', label: 'Everyone (global)' },
+              ]}
+              allowDeselect={false}
+              my='sm'
+              radius={FORM_CONTROL_RADIUS}
+              value={scope}
+              onChange={(value) => handleScopeChange(value as ResourceScope)}
+            />
+            <Text size='xs' c='dimmed' mb='sm'>
+              {scope === 'global'
+                ? 'Global items are visible to every user in all projects. Only you can change or delete this one.'
+                : 'Project items follow the project: people with access can use them, and editors can change them.'}
             </Text>
           </>
         )}

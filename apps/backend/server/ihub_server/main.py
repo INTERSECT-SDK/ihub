@@ -35,7 +35,12 @@ def _seed_broker(app: FastAPI) -> None:
     connection = settings.seed_broker_connection()
     with create_session() as session:
         broker_service = BrokerService(session)
-        brokers = broker_service.list_brokers(offset=0, limit=1)
+        # Only a global broker can be the seed; a project's broker belongs to its users.
+        brokers = [
+            candidate
+            for candidate in broker_service.list_brokers(offset=0, limit=1000)
+            if candidate.project_id is None
+        ]
 
         if brokers:
             broker = brokers[0]

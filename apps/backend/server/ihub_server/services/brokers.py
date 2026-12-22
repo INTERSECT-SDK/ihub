@@ -22,11 +22,14 @@ from ihub_server.models import (
 )
 from ihub_server.repositories import brokers as broker_repository
 from ihub_server.services.errors import (
+    BadRequestError,
     BrokerConnectionError,
     ConflictError,
+    ForbiddenError,
     NotFoundError,
 )
 from ihub_server.services.lifecycle import LifecycleIngestService
+from ihub_server.services.projects import ProjectService
 
 _log = logging.getLogger("ihub-server")
 
@@ -37,6 +40,113 @@ class BrokerService:
     def __init__(self, session: Session) -> None:
         """Initialize the service with a database session."""
         self._session = session
+        self._projects = ProjectService(session)
+
+    # --- Access-controlled operations (use these from API handlers) ---
+    #
+    # A broker in a project follows that project: viewing needs access to the project
+    # and modifying needs edit access. A global broker (no project) is visible to every
+    # user, but only its creator may modify it. Rows without an owner, such as the seed
+    # broker, cannot be modified through the API.
+
+    def _require_view(self, broker: Broker, user_id: UUID) -> None:
+        if broker.project_id is not None:
+            self._projects.get_project(broker.project_id, user_id)
+
+    def _require_modify(self, broker: Broker, user_id: UUID) -> None:
+        if broker.project_id is not None:
+            self._projects.require_edit_access(broker.project_id, user_id)
+        elif broker.owner_id != user_id:
+            msg = "Only the creator can modify a global broker."
+            raise ForbiddenError(msg)
+
+    def list_brokers_for_user(
+        self, offset: int, limit: int, user_id: UUID, project_id: UUID | None = None
+    ) -> list[Broker]:
+        """List global brokers plus project brokers the user can view."""
+        if project_id is not None:
+            self._projects.get_project(project_id, user_id)
+        visible = [project.id for project in self._projects.list_projects(user_id)]
+        return broker_repository.list_brokers(self._session, offset, limit, project_id, visible)
+
+    def get_broker_for_user(self, broker_id: int, user_id: UUID) -> Broker:
+        """Return a broker the user can view; others look the same as missing ones."""
+        broker = self.get_broker(broker_id)
+        try:
+            self._require_view(broker, user_id)
+        except ForbiddenError:
+            msg = "Broker not found"
+            raise NotFoundError(msg) from None
+        return broker
+
+    def require_modify_for_user(self, broker_id: int, user_id: UUID) -> Broker:
+        """Return a broker the user may modify (connect, disconnect, edit, delete)."""
+        broker = self.get_broker_for_user(broker_id, user_id)
+        self._require_modify(broker, user_id)
+        return broker
+
+    def create_broker_for_user(self, broker: BrokerCreate, user_id: UUID) -> Broker:
+        """Persist a broker owned by the caller, who needs edit access to its project."""
+        if broker.project_id is not None:
+            self._projects.require_edit_access(broker.project_id, user_id)
+        return broker_repository.create_broker(self._session, broker, owner_id=user_id)
+
+    def update_broker_for_user(
+        self, broker_id: int, updates: BrokerUpdate, user_id: UUID
+    ) -> Broker:
+        """Update a broker the user may modify."""
+        broker = self.require_modify_for_user(broker_id, user_id)
+
+        if "project_id" in updates.model_fields_set and updates.project_id != broker.project_id:
+            if updates.project_id is None:
+                # Going global exposes the resource to every user, so only its creator may.
+                if broker.owner_id != user_id:
+                    msg = "Only the creator can make a project broker global."
+                    raise ForbiddenError(msg)
+            else:
+                self._projects.require_edit_access(updates.project_id, user_id)
+
+        self._require_secrets_reentered(broker, updates)
+        return broker_repository.update_broker(self._session, broker, updates)
+
+    @staticmethod
+    def _require_secrets_reentered(broker: Broker, updates: BrokerUpdate) -> None:
+        """Stop stored secrets from being sent to a different destination.
+
+        Blank secrets are preserved on edit, so an editor could otherwise point the
+        broker or orchestrator at a host they control and receive the stored secrets.
+        """
+        endpoint_changed = any(
+            value is not None and value != getattr(broker, name)
+            for name, value in (
+                ("host_ip", updates.host_ip),
+                ("port", updates.port),
+                ("protocol", updates.protocol),
+                ("username", updates.username),
+            )
+        )
+        if endpoint_changed and broker.password and not (updates.password or "").strip():
+            msg = "Enter the password again when changing the broker address or username."
+            raise BadRequestError(msg)
+
+        orchestrator_changed = (
+            updates.orchestrator_url is not None
+            and updates.orchestrator_url != broker.orchestrator_url
+        )
+        if (
+            orchestrator_changed
+            and broker.orchestrator_api_key
+            and not (updates.orchestrator_api_key or "").strip()
+        ):
+            msg = "Enter the orchestrator API key again when changing the orchestrator URL."
+            raise BadRequestError(msg)
+
+    def delete_broker_for_user(self, broker_id: int, user_id: UUID) -> None:
+        """Delete a broker the user may modify."""
+        self.require_modify_for_user(broker_id, user_id)
+        self.delete_broker(broker_id)
+
+    # --- Unscoped operations (internal callers only) ---
 
     def list_brokers(self, offset: int, limit: int, project_id: UUID | None = None) -> list[Broker]:
         """Return a paginated list of brokers, optionally scoped to a project."""

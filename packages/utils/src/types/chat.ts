@@ -14,6 +14,28 @@ export type LLMServer = {
   label?: string
 }
 
+/** Result of probing an LLM server, from `/api/v1/llm/{id}/status`. */
+export type LLMServerStatus = {
+  status: 'connected' | 'warning' | 'failed'
+  detail: string
+}
+
+/** A connection field of an LLM provider, as served by `/api/v1/llm/providers`. */
+export type LLMProviderField = {
+  name: 'url' | 'model' | 'api_key' | 'api_version' | 'deployment_name'
+  label: string
+  input_type: 'text' | 'password'
+  required: boolean
+  hint: string | null
+}
+
+/** An LLM provider and the connection fields it uses. */
+export type LLMProviderSpec = {
+  id: string
+  label: string
+  fields: LLMProviderField[]
+}
+
 export enum Role {
   ai = 'ai',
   assistant = 'assistant',

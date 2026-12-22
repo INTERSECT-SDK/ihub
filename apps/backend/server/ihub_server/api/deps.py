@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request
 from starlette.requests import HTTPConnection
@@ -19,6 +20,7 @@ from ihub_server.services.campaign_transport import OrchestratorCampaignTranspor
 from ihub_server.services.capabilities import CapabilityService
 from ihub_server.services.chat import ChatService
 from ihub_server.services.contents import ContentService
+from ihub_server.services.errors import NotFoundError
 from ihub_server.services.healthcheck import HealthcheckService
 from ihub_server.services.jupyter_servers import JupyterServerService
 from ihub_server.services.jupyterhub import JupyterHubService
@@ -250,3 +252,14 @@ ProjectUploadDependenciesDep = Annotated[
     ProjectUploadDependencies, Depends(get_project_upload_dependencies)
 ]
 PrincipalDep = Annotated[Principal, Depends(get_principal)]
+
+
+def get_current_user_id(principal: PrincipalDep, project_service: ProjectServiceDep) -> UUID:
+    """Resolve the authorized-user id for the signed-in principal."""
+    try:
+        return project_service.resolve_user_by_email(principal.email)
+    except NotFoundError:
+        raise HTTPException(status_code=403, detail="User is not authorized") from None
+
+
+CurrentUserIdDep = Annotated[UUID, Depends(get_current_user_id)]

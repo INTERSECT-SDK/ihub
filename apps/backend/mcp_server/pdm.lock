@@ -4,11 +4,11 @@
 [metadata]
 groups = ["default", "dev"]
 strategy = ["inherit_metadata"]
-lock_version = "4.5.0"
-content_hash = "sha256:f279352f9fc0f6d68e647adf434d2b141c2c3d2d449b1f5ef9294c5787efbd7a"
+lock_version = "4.5.1"
+content_hash = "sha256:10ea27b2e1b9e9167899cdf59b1579d897f4c14f693f306fcdca559d1bcef9e3"
 
 [[metadata.targets]]
-requires_python = ">=3.12"
+requires_python = ">=3.12,<3.15"
 
 [[package]]
 name = "aiofile"
