@@ -63,6 +63,27 @@ services:
     volumes:
       - ihub_redis_data:/data
 
+  # S3-compatible project file store. The server creates its bucket.
+  rustfs:
+    container_name: ihub-rustfs
+    image: rustfs/rustfs:1.0.7
+    restart: always
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-ihub_rustfs_access}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-ihub_rustfs_secret}
+      RUSTFS_CONSOLE_ENABLE: "false"
+    healthcheck:
+      test: wget -q -O /dev/null http://127.0.0.1:9000/health/ready
+      interval: 10s
+      retries: 5
+      start_period: 10s
+    ports:
+      - "9000:9000"
+    volumes:
+      - ihub_rustfs_data:/data
+    networks:
+      - internal
+
   broker:
     container_name: ihub-broker
     image: "bitnamilegacy/rabbitmq:4.1"
@@ -405,6 +426,8 @@ volumes:
   ihub_postgresql_data:
     driver: local
   ihub_redis_data:
+    driver: local
+  ihub_rustfs_data:
     driver: local
   ihub_jupyter_data:
     driver: local
