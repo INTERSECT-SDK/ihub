@@ -4,6 +4,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
+import anyio
 from fastapi import FastAPI
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -18,6 +19,7 @@ from .services.campaign_events import CampaignEventManager
 from .services.errors import BrokerConnectionError, ConflictError, NotFoundError
 from .services.healthcheck import HealthcheckService
 from .services.lifecycle_message_stream import LifecycleMessageStreamManager
+from .services.project_store import create_project_store
 from .services.upload_locks import UploadLockManager
 
 # TEST imports
@@ -114,6 +116,8 @@ async def lifespan(app: FastAPI):
     # For brokers added through the UI
     app.state.intersect_clients = {}
     app.state.upload_lock_manager = UploadLockManager()
+    # Creates the S3 bucket under PROJECT_STORE=s3; None keeps the Jupyter store.
+    app.state.project_store = await anyio.to_thread.run_sync(create_project_store, settings)
     healthcheck_service = HealthcheckService(engine)
     app.state.healthcheck_service = healthcheck_service
     app.state.lifecycle_message_stream = LifecycleMessageStreamManager()

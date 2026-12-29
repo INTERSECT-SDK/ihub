@@ -205,9 +205,9 @@ def get_auth_service(session: SessionDep) -> AuthService:
     return AuthService(session)
 
 
-def get_project_service(session: SessionDep) -> ProjectService:
+def get_project_service(session: SessionDep, connection: HTTPConnection) -> ProjectService:
     """Create a project service bound to the current database session."""
-    return ProjectService(session)
+    return ProjectService(session, connection.app.state.project_store)
 
 
 def get_project_upload_dependencies(

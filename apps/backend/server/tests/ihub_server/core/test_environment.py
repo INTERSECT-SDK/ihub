@@ -254,3 +254,49 @@ def test_keycloak_dotenv_overrides_secrets(tmp_path, name, dotenv_legacy, secret
     settings = Settings(_env_file=env_file, _secrets_dir=secrets_dir)
 
     assert getattr(settings, name) == dotenv_value
+
+
+_PROJECT_STORE_S3_ENV = {
+    "PROJECT_STORE_S3_ENDPOINT_URL": "http://ihub-rustfs:9000",
+    "PROJECT_STORE_S3_ACCESS_KEY": "access",
+    "PROJECT_STORE_S3_SECRET_KEY": "secret",
+}
+
+
+def test_project_store_defaults_to_jupyter_without_s3_settings(monkeypatch):
+    for name in ("PROJECT_STORE", *_PROJECT_STORE_S3_ENV):
+        monkeypatch.delenv(name, raising=False)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.PROJECT_STORE == "jupyter"
+    assert settings.PROJECT_STORE_S3_BUCKET == "ihub-projects"
+
+
+def test_s3_project_store_requires_connection_settings(monkeypatch):
+    monkeypatch.setenv("PROJECT_STORE", "s3")
+    for name in _PROJECT_STORE_S3_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    with pytest.raises(ValidationError, match="PROJECT_STORE_S3_ENDPOINT_URL"):
+        Settings(_env_file=None)
+
+
+def test_s3_project_store_accepts_connection_settings(monkeypatch):
+    monkeypatch.setenv("PROJECT_STORE", "s3")
+    monkeypatch.setenv("PROJECT_STORE_S3_BUCKET", "custom-bucket")
+    for name, value in _PROJECT_STORE_S3_ENV.items():
+        monkeypatch.setenv(name, value)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.PROJECT_STORE == "s3"
+    assert settings.PROJECT_STORE_S3_ENDPOINT_URL == "http://ihub-rustfs:9000"
+    assert settings.PROJECT_STORE_S3_BUCKET == "custom-bucket"
+
+
+def test_unknown_project_store_is_rejected(monkeypatch):
+    monkeypatch.setenv("PROJECT_STORE", "nfs")
+
+    with pytest.raises(ValidationError, match="PROJECT_STORE"):
+        Settings(_env_file=None)

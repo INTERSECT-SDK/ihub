@@ -8,6 +8,7 @@ from urllib.parse import quote
 from uuid import UUID
 
 import httpx
+from botocore.exceptions import BotoCoreError, ClientError
 from sqlmodel import Session
 
 from ihub_server.models import (
@@ -23,13 +24,16 @@ from ihub_server.models import (
 )
 from ihub_server.repositories import projects as project_repository
 from ihub_server.services.errors import ConflictError, ForbiddenError, NotFoundError
+from ihub_server.services.project_store import S3ProjectStore
 
 _log = logging.getLogger("ihub-server")
 
 
 class ProjectService:
-    def __init__(self, session: Session) -> None:
+    def __init__(self, session: Session, project_store: S3ProjectStore | None = None) -> None:
+        """Bind to a session; ``project_store`` is set only when ``PROJECT_STORE=s3``."""
         self._session = session
+        self._project_store = project_store
 
     # --- Project CRUD ---
 
@@ -82,7 +86,8 @@ class ProjectService:
         owner_jupyter_user: str | None = None,
     ) -> Project:
         project = project_repository.create_project(self._session, data, owner_id)
-        if owner_jupyter_user:
+        # S3 has no directories, so only the Jupyter store needs a project folder.
+        if self._project_store is None and owner_jupyter_user:
             self._ensure_project_directory(owner_jupyter_user, str(project.id))
         return project
 
@@ -207,6 +212,13 @@ class ProjectService:
             raise NotFoundError(msg)
         self._require_owner(project, user_id)
         project_repository.delete_project(self._session, project)
+        if self._project_store is None:
+            return
+        try:
+            self._project_store.delete_project(project_id)
+        except (BotoCoreError, ClientError):
+            # The project row is already gone; leftover files are only a storage leak.
+            _log.exception("Failed to delete files for project %s.", project_id)
 
     # --- Permission management ---
 
