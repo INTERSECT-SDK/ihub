@@ -4,6 +4,7 @@ import test from 'node:test'
 import {
   buildJupyterContentsUrl,
   buildProjectContentsReadUrl,
+  buildProjectContentsSaveUrl,
   buildProjectEditorRoute,
   buildProjectFileRoute,
   encodePathSegments,
@@ -75,6 +76,17 @@ test('reads project contents through the iHub API for the Jupyter user', () => {
       'dev.user+test@example.com',
     ),
     '/api/v1/contents/read/projects/project-id/nested%20folder/literal%2523name.json' +
+      '?jupyter_user=dev.user%2Btest%40example.com',
+  )
+})
+
+test('saves project contents through the iHub API for the Jupyter user', () => {
+  assert.equal(
+    buildProjectContentsSaveUrl(
+      'projects/project-id/nested folder/literal%23name.json',
+      'dev.user+test@example.com',
+    ),
+    '/api/v1/contents/save/projects/project-id/nested%20folder/literal%2523name.json' +
       '?jupyter_user=dev.user%2Btest%40example.com',
   )
 })

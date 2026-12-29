@@ -195,6 +195,11 @@ test('all Nginx templates assign route-specific rendered limits', () => {
       /client_max_body_size __PROJECT_FILE_EDITOR_MAX_BODY_BYTES__;/,
       `${template} must apply the editor limit to /ijupyterhub/`,
     )
+    assert.match(
+      getLocationBlock(config, '/api/v1/contents/save/'),
+      /client_max_body_size __PROJECT_FILE_EDITOR_MAX_BODY_BYTES__;/,
+      `${template} must apply the editor limit to /api/v1/contents/save/`,
+    )
   })
 })
 
@@ -290,6 +295,7 @@ test('development renderer selects lightweight and full-stack upstreams', () => 
       'http://ihub-keycloak:8080',
       'http://host.docker.internal:3001',
       'http://host.docker.internal:8000/api',
+      'http://host.docker.internal:8000/api/v1/contents/save/',
       'http://host.docker.internal:3002/',
       'http://host.docker.internal:8000/docs',
       'http://host.docker.internal:8000/openapi.json',
@@ -302,6 +308,7 @@ test('development renderer selects lightweight and full-stack upstreams', () => 
       'http://ihub-keycloak:8080',
       'http://marketplace:3001',
       'http://server:8000/api',
+      'http://server:8000/api/v1/contents/save/',
       'http://docs:3002/',
       'http://server:8000/docs',
       'http://server:8000/openapi.json',

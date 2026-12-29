@@ -59,6 +59,7 @@ server {
   listen 9000;
   listen 8000;
   listen 8080;
+  client_max_body_size 0;
   location / {
     default_type application/json;
     return 200 '{"host":"$http_host","forwarded_host":"$http_x_forwarded_host","port":"$http_x_forwarded_port","proto":"$http_x_forwarded_proto","uri":"$request_uri"}';
@@ -142,6 +143,18 @@ server {
             connection.close()
 
     @classmethod
+    def post_status(cls, path: str, body_bytes: int) -> int:
+        """Return the status of a POST with a body of the given size."""
+        connection = http.client.HTTPConnection("127.0.0.1", cls.port, timeout=30)
+        try:
+            connection.request("POST", path, body=b"x" * body_bytes)
+            response = connection.getresponse()
+            response.read()
+            return response.status
+        finally:
+            connection.close()
+
+    @classmethod
     def request(cls, path: str, host: str | None) -> dict:
         status, _, body = cls.request_response(path, host)
         if status != HTTPStatus.OK:
@@ -209,6 +222,18 @@ server {
                             "uri": path,
                         },
                     )
+
+    def test_contents_save_allows_editor_bodies_beyond_the_upload_limit(self) -> None:
+        # For 10 MiB: uploads allow 13,982,086 bytes and editor saves 20,972,590.
+        body_bytes = 16_000_000
+        self.assertEqual(
+            self.post_status("/api/v1/contents/save/projects/p/a.txt", body_bytes),
+            HTTPStatus.OK,
+        )
+        self.assertEqual(
+            self.post_status("/api/v1/auth/login", body_bytes),
+            HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+        )
 
     def test_missing_host_falls_back_to_listening_port(self) -> None:
         # HTTP/1.0 permits a request without Host, unlike HTTP/1.1.
