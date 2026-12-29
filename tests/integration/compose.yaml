@@ -1,7 +1,8 @@
 # Minimal, ephemeral iHub stack for integration tests.
 #
 # Runs only the core iHub pieces (ui, server, mcp, database, redis) plus a
-# local Keycloak with a pre-imported test realm and a thin Nginx front door. No
+# local Keycloak with a pre-imported test realm, RustFS as the S3 project file
+# store (PROJECT_STORE=s3), and a thin Nginx front door. No
 # orchestrator, JupyterHub, or Ollama is started, and the broker is opt-in: the
 # stack should come up without them. Nothing is persisted between runs (no
 # named volumes).
@@ -67,6 +68,19 @@ services:
       start_period: 10s
       timeout: 5s
 
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      # RustFS refuses to start with a secret key shorter than 8 bytes.
+      RUSTFS_ACCESS_KEY: it_rustfs_access
+      RUSTFS_SECRET_KEY: it_rustfs_secret
+      RUSTFS_CONSOLE_ENABLE: 'false'
+    healthcheck:
+      test: wget -q -O /dev/null http://127.0.0.1:9000/health/ready
+      interval: 5s
+      retries: 20
+      timeout: 5s
+
   server:
     build:
       context: ../../apps/backend/server
@@ -109,6 +123,10 @@ services:
       BROKER_USERNAME: ${IT_BROKER:+intersect_username}
       BROKER_PASSWORD: ${IT_BROKER:+intersect_password}
       BROKER_PROTOCOL: ${IT_BROKER:+amqp0.9.1}
+      PROJECT_STORE: s3
+      PROJECT_STORE_S3_ENDPOINT_URL: http://rustfs:9000
+      PROJECT_STORE_S3_ACCESS_KEY: it_rustfs_access
+      PROJECT_STORE_S3_SECRET_KEY: it_rustfs_secret
       JH_HOST: http://unused
       JH_ADMIN_TOKEN: unused
       SESSION_SECRET: it-session-secret
@@ -125,6 +143,8 @@ services:
       database:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      rustfs:
         condition: service_healthy
       broker:
         condition: service_healthy
