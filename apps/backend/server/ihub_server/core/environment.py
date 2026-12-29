@@ -13,6 +13,7 @@ from pydantic_settings import (
 LogLevel = Literal["CRITICAL", "FATAL", "ERROR", "WARNING", "WARN", "INFO", "DEBUG"]
 EnvironmentName = Literal["development", "staging", "production"]
 AuthMode = Literal["oauth", "dev_bypass"]
+ProjectStoreName = Literal["jupyter", "s3"]
 
 
 class _OAuthAliasSettingsSource(PydanticBaseSettingsSource):
@@ -66,6 +67,15 @@ class Settings(BaseSettings):
     DEV_AUTH_EMAIL: str = Field(default="dev.user@example.com")
     DEV_AUTH_NAME: str = Field(default="Local Dev User")
     PROJECT_FILE_UPLOAD_MAX_BYTES: PositiveInt = Field(default=10 * 1024 * 1024)
+
+    # Where project files live: "jupyter" (the shared notebook volume, today's
+    # behavior) or "s3" (an S3-compatible bucket such as RustFS, owned by the
+    # server). The PROJECT_STORE_S3_* connection settings are only required for "s3".
+    PROJECT_STORE: ProjectStoreName = "jupyter"
+    PROJECT_STORE_S3_ENDPOINT_URL: str | None = None
+    PROJECT_STORE_S3_ACCESS_KEY: str | None = None
+    PROJECT_STORE_S3_SECRET_KEY: str | None = None
+    PROJECT_STORE_S3_BUCKET: str = "ihub-projects"
 
     # as an environment variable, represent this as JSON, i.e. '["*"]'
     CORS_ORIGINS: list[str] = ["*"]
@@ -157,6 +167,21 @@ class Settings(BaseSettings):
     def _require_seed_broker_connection(self) -> Self:
         if self.BROKER_ENABLED:
             self.seed_broker_connection()
+        return self
+
+    @model_validator(mode="after")
+    def _require_project_store_s3_settings(self) -> Self:
+        if self.PROJECT_STORE != "s3":
+            return self
+        s3_settings = (
+            "PROJECT_STORE_S3_ENDPOINT_URL",
+            "PROJECT_STORE_S3_ACCESS_KEY",
+            "PROJECT_STORE_S3_SECRET_KEY",
+        )
+        missing = [name for name in s3_settings if getattr(self, name) is None]
+        if missing:
+            msg = f"PROJECT_STORE=s3 requires {', '.join(missing)} to be set"
+            raise ValueError(msg)
         return self
 
     @model_validator(mode="after")

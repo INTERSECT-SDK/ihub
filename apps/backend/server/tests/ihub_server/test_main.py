@@ -234,12 +234,16 @@ def test_lifespan_starts_and_stops_campaign_event_manager(monkeypatch):
         monkeypatch.setattr(
             main,
             "settings",
-            SimpleNamespace(BROKER_ENABLED=False, ALEMBIC_RUN_MIGRATIONS=False),
+            SimpleNamespace(
+                BROKER_ENABLED=False, ALEMBIC_RUN_MIGRATIONS=False, PROJECT_STORE="jupyter"
+            ),
         )
 
         async with main.lifespan(app):
             assert isinstance(app.state.campaign_event_manager, FakeCampaignEventManager)
             assert isinstance(app.state.upload_lock_manager, main.UploadLockManager)
+            # PROJECT_STORE=jupyter keeps project files on the notebook volume.
+            assert app.state.project_store is None
 
     async def _async_value(value):
         return value
@@ -313,7 +317,9 @@ def test_lifespan_starts_stream_before_seed_and_stops_after_broker_clients(monke
         monkeypatch.setattr(
             main,
             "settings",
-            SimpleNamespace(BROKER_ENABLED=True, ALEMBIC_RUN_MIGRATIONS=False),
+            SimpleNamespace(
+                BROKER_ENABLED=True, ALEMBIC_RUN_MIGRATIONS=False, PROJECT_STORE="jupyter"
+            ),
         )
 
         async with main.lifespan(app):

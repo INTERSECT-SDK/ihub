@@ -2,9 +2,11 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from botocore.exceptions import EndpointConnectionError
 
 from ihub_server.models import AccessLevel, Project, ProjectPermission, ProjectVisibility
 from ihub_server.services.errors import ForbiddenError, NotFoundError
+from ihub_server.services import projects as projects_module
 from ihub_server.services.projects import ProjectService
 
 
@@ -109,3 +111,70 @@ def test_require_edit_access_rejects_missing_project(monkeypatch):
 
     with pytest.raises(NotFoundError, match="Project not found"):
         ProjectService(SimpleNamespace()).require_edit_access(uuid4(), uuid4())
+
+
+class FakeProjectStore:
+    def __init__(self, error=None):
+        self.deleted_projects = []
+        self.error = error
+
+    def delete_project(self, project_id):
+        if self.error:
+            raise self.error
+        self.deleted_projects.append(project_id)
+
+
+def _stub_owned_project(monkeypatch, owner_id):
+    project = make_project(owner_id)
+    deleted_rows = []
+    monkeypatch.setattr(
+        "ihub_server.services.projects.project_repository.get_project",
+        lambda *_args: project,
+    )
+    monkeypatch.setattr(
+        "ihub_server.services.projects.project_repository.delete_project",
+        lambda _session, deleted: deleted_rows.append(deleted.id),
+    )
+    return project, deleted_rows
+
+
+def test_delete_project_deletes_its_files_from_the_store(monkeypatch):
+    owner_id = uuid4()
+    project, deleted_rows = _stub_owned_project(monkeypatch, owner_id)
+    store = FakeProjectStore()
+
+    ProjectService(SimpleNamespace(), store).delete_project(project.id, owner_id)
+
+    assert deleted_rows == [project.id]
+    assert store.deleted_projects == [project.id]
+
+
+def test_delete_project_logs_when_its_files_cannot_be_deleted(monkeypatch, caplog):
+    owner_id = uuid4()
+    project, deleted_rows = _stub_owned_project(monkeypatch, owner_id)
+    store = FakeProjectStore(error=EndpointConnectionError(endpoint_url="http://ihub-rustfs:9000"))
+    # App logging setup stops "ihub-server" propagating to caplog; undo it here.
+    monkeypatch.setattr(projects_module._log, "propagate", True)
+
+    ProjectService(SimpleNamespace(), store).delete_project(project.id, owner_id)
+
+    # The project row is already gone, so leftover files are logged, not raised.
+    assert deleted_rows == [project.id]
+    assert f"failed to delete files for project {project.id}" in caplog.text.lower()
+
+
+def test_create_project_with_a_store_skips_the_jupyter_directory_bootstrap(monkeypatch):
+    owner_id = uuid4()
+    project = make_project(owner_id)
+    monkeypatch.setattr(
+        "ihub_server.services.projects.project_repository.create_project",
+        lambda *_args: project,
+    )
+    service = ProjectService(SimpleNamespace(), FakeProjectStore())
+    monkeypatch.setattr(
+        service,
+        "_ensure_project_directory",
+        lambda *_args: pytest.fail("S3 projects need no Jupyter directory"),
+    )
+
+    assert service.create_project(SimpleNamespace(), owner_id, "owner@example.com") is project
