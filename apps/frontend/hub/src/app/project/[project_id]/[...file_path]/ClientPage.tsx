@@ -43,8 +43,10 @@ import {
   ProjectFileSharedLockController,
 } from '../../project-file-coordination.ts'
 import {
+  buildProjectContentsReadUrl,
   buildProjectFileRoute,
   encodePathSegments,
+  getJupyterUserFromServerUrl,
 } from '../../project-file-path.ts'
 import { tabMatchesProjectFile } from '@/hooks/tab-state.ts'
 import {
@@ -791,8 +793,12 @@ export default function ClientPage({ project_id, file_path }: ClientPageProps) {
           requestedContentPath,
           createMode,
           readRequestedFile: async () => {
+            const jupyterUser = getJupyterUserFromServerUrl(jupyterServer.url)
+            if (!jupyterUser) {
+              throw new Error('The Jupyter server URL does not name a user.')
+            }
             const readResponse = await fetch(
-              `${jupyterServerBaseUrl}/api/contents/${encodePathSegments(requestedContentPath)}`,
+              buildProjectContentsReadUrl(requestedContentPath, jupyterUser),
               {
                 method: 'GET',
                 headers: {
@@ -816,9 +822,7 @@ export default function ClientPage({ project_id, file_path }: ClientPageProps) {
             }
 
             if (readResponse.status === 401 || readResponse.status === 403) {
-              throw new Error(
-                'Jupyter session authorization failed while loading this file.',
-              )
+              throw new Error('You are not authorized to load this file.')
             }
 
             if (readResponse.status !== 404) {

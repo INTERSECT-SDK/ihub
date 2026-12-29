@@ -50,7 +50,13 @@ test.describe('Project-file browser safety net', () => {
     })
     const latePath = projectFiles.contentPath('late.txt')
     await projectFiles.waitForRequest('upload', { logicalPath: latePath })
-    await projectFiles.row(page, projectFiles.contentPath('archive')).dblclick()
+    const archiveRow = projectFiles.row(
+      page,
+      projectFiles.contentPath('archive'),
+    )
+    await archiveRow.dblclick()
+    // The breadcrumb can render before the old archive row is replaced.
+    await expect(archiveRow).toBeHidden()
     await expect(page.getByText('archive', { exact: true })).toBeVisible()
 
     const uploadResponse = page.waitForResponse(

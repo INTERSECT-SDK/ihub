@@ -1,6 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 
-const hubUrl = 'http://127.0.0.1:8080/hub'
+// CI serves the Hub dev server directly (http://127.0.0.1:3000/hub); every
+// API request is faked in the browser, so Nginx is optional.
+const hubUrl = process.env.PLAYWRIGHT_HUB_URL ?? 'http://127.0.0.1:8080/hub'
 
 export default defineConfig({
   testDir: './e2e/project-files',

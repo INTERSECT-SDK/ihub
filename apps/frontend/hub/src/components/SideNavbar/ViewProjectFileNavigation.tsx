@@ -53,7 +53,8 @@ import {
   type ProjectFileEditorRenamePreparation,
 } from '@/atoms/project-file-editor.ts'
 import {
-  buildJupyterContentsUrl,
+  buildProjectContentsReadUrl,
+  getJupyterUserFromServerUrl,
   buildProjectFileRoute,
   encodePathSegments,
   getProjectFileNameForDisplay,
@@ -115,7 +116,7 @@ import ActiveCampaignIndicator from '../ActiveCampaignIndicator/ActiveCampaignIn
 import { isCampaignFile } from './project-file-active-campaigns.ts'
 
 /**
- * Requests a project-directory listing from Jupyter contents API.
+ * Requests a project-directory listing through the iHub contents API.
  */
 const fetcher = async ({ url, token }: { url: string; token: string }) => {
   const response = await fetch(url, {
@@ -316,9 +317,13 @@ function ProjectFileTree({
     setRenameMessage(null)
   }, [projectRootPath])
 
-  const fileListKey = buildJupyterContentsUrl(server.url, currentPath)
   const { data, mutate } = useSWR(
-    { url: fileListKey, token: server.token },
+    jupyterUser
+      ? {
+          url: buildProjectContentsReadUrl(currentPath, jupyterUser),
+          token: server.token,
+        }
+      : null,
     fetcher,
   )
   const { data: selectedProject, error: projectError } = useSWR<Project>(
@@ -1692,17 +1697,4 @@ function ProjectFileNavItem({
       )}
     </Box>
   )
-}
-
-/**
- * Parses the Jupyter user segment from a server URL.
- */
-function getJupyterUserFromServerUrl(serverUrl: string) {
-  const match = serverUrl.match(/\/user\/([^/]+)/)
-
-  if (!match?.[1]) {
-    return null
-  }
-
-  return decodeURIComponent(match[1])
 }

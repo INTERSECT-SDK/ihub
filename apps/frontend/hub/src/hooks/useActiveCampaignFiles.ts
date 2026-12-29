@@ -2,7 +2,7 @@
 
 /**
  * Provides paths to campaign files whose embedded document identities have
- * active runs, polling the campaign service and Jupyter contents API as needed.
+ * active runs, polling the campaign service and iHub contents API as needed.
  */
 
 import { useMemo, useRef } from 'react'
@@ -10,7 +10,10 @@ import useSWR from 'swr'
 import { useAtomValue } from 'jotai'
 
 import { jupyterServersAtom } from '@/atoms/global.ts'
-import { buildJupyterContentsUrl } from '@/app/project/project-file-path.ts'
+import {
+  buildProjectContentsReadUrl,
+  getJupyterUserFromServerUrl,
+} from '@/app/project/project-file-path.ts'
 import {
   fetchActiveCampaignRuns,
   type TrackedCampaignRun,
@@ -29,15 +32,23 @@ async function fetchCampaignDocument(
   serverUrl: string,
   serverToken: string,
 ): Promise<unknown> {
-  const response = await fetch(buildJupyterContentsUrl(serverUrl, file.path), {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${serverToken}`,
-      'Content-Type': 'application/json',
-      'Cache-Control': 'no-cache',
-      Pragma: 'no-cache',
+  const jupyterUser = getJupyterUserFromServerUrl(serverUrl)
+  if (!jupyterUser) {
+    throw new Error(`Unable to read campaign file ${file.path}`)
+  }
+
+  const response = await fetch(
+    buildProjectContentsReadUrl(file.path, jupyterUser),
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${serverToken}`,
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+      },
     },
-  })
+  )
   if (!response.ok) {
     throw new Error(`Unable to read campaign file ${file.path}`)
   }

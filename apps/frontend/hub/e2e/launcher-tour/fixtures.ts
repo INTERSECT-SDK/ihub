@@ -196,11 +196,18 @@ class StatefulLauncherTourFixture {
       return
     }
 
+    const readPrefix = '/api/v1/contents/read/'
     const contentsMarker = '/api/contents/'
     const contentsIndex = pathname.indexOf(contentsMarker)
-    if (pathname.startsWith('/ijupyterhub/user/') && contentsIndex !== -1) {
+    const isRead = pathname.startsWith(readPrefix)
+    if (
+      isRead ||
+      (pathname.startsWith('/ijupyterhub/user/') && contentsIndex !== -1)
+    ) {
       const logicalPath = decodePath(
-        pathname.slice(contentsIndex + contentsMarker.length),
+        isRead
+          ? pathname.slice(readPrefix.length)
+          : pathname.slice(contentsIndex + contentsMarker.length),
       )
       const isDirectory = logicalPath.split('/').length === 2
 

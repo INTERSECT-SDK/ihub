@@ -44,7 +44,7 @@ async function panCanvas(
 async function openCapabilityPanel(page: Page): Promise<void> {
   const openCanvasButton = page.getByRole('button', { name: 'Open canvas' })
   const toggleDetailsButton = page.getByRole('button', {
-    name: 'Toggle node details',
+    name: 'Expand node details',
   })
   await expect(openCanvasButton.or(toggleDetailsButton).first()).toBeVisible()
   if (await openCanvasButton.isVisible()) {

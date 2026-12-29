@@ -102,11 +102,19 @@ test('filters picker entries to directories and JSON files', () => {
 
 test('builds an encoded project-scoped URL and rejects traversal', () => {
   assert.equal(
-    buildJsonFileContentsUrl('/jupyter/user/example', {
+    buildJsonFileContentsUrl('/ijupyterhub/user/example', {
       projectId: 'project 1',
       path: 'inputs/run #1.json',
     }),
-    '/jupyter/user/example/api/contents/projects/project%201/inputs/run%20%231.json',
+    '/api/v1/contents/read/projects/project%201/inputs/run%20%231.json?jupyter_user=example',
+  )
+  assert.throws(
+    () =>
+      buildJsonFileContentsUrl('/jupyter', {
+        projectId: 'one',
+        path: 'data.json',
+      }),
+    /Jupyter user/,
   )
   assert.throws(
     () =>
@@ -125,7 +133,12 @@ test('loads valid JSON with a content hash and reports invalid JSON or missing s
     jupyterServerId: 'server-1',
   }
   const servers = [
-    { id: 'server-1', url: '/jupyter', token: 'secret', label: 'Files' },
+    {
+      id: 'server-1',
+      url: '/ijupyterhub/user/example',
+      token: 'secret',
+      label: 'Files',
+    },
   ]
   const validFetch = (async () =>
     new Response(JSON.stringify({ content: '{"value": 1}' }), {
@@ -172,7 +185,12 @@ test('accepts safe integers and rejects nested integers outside the safe range',
     jupyterServerId: 'server-1',
   }
   const servers = [
-    { id: 'server-1', url: '/jupyter', token: 'secret', label: 'Files' },
+    {
+      id: 'server-1',
+      url: '/ijupyterhub/user/example',
+      token: 'secret',
+      label: 'Files',
+    },
   ]
   const fetchFile = (content: string) =>
     (async () =>

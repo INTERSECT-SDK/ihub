@@ -29,7 +29,11 @@ function makeCampaign(): CampaignGraphData {
           id: 'code-data-1',
           name: 'Notebook values',
           kernel: { id: 'kernel-1', name: 'python3' },
-          server: { id: 'server-1', url: '/jupyter', token: 'secret' },
+          server: {
+            id: 'server-1',
+            url: '/ijupyterhub/user/example',
+            token: 'secret',
+          },
           cell: {
             id: 'cell-1',
             cell_type: 'code',
@@ -393,7 +397,11 @@ function makeCompleteCampaignModel(): CampaignModel {
               id: 'code-data-1',
               name: 'Notebook values',
               kernel: { id: 'kernel-1', name: 'python3' },
-              server: { id: 'server-1', url: '/jupyter', token: 'secret' },
+              server: {
+                id: 'server-1',
+                url: '/ijupyterhub/user/example',
+                token: 'secret',
+              },
               cell: {
                 id: 'cell-1',
                 cell_type: 'code',
@@ -680,7 +688,14 @@ test('materializes reviewed JSON fields with one file fetch and no saved-campaig
   const original = structuredClone(campaign)
   let fetchCount = 0
   const jsonResolver = createJsonFileNodeValueResolver(
-    [{ id: 'server-1', url: '/jupyter', token: 'secret', label: 'Files' }],
+    [
+      {
+        id: 'server-1',
+        url: '/ijupyterhub/user/example',
+        token: 'secret',
+        label: 'Files',
+      },
+    ],
     makeJsonFileFetch(reviewedContent, () => (fetchCount += 1)),
   )
 
@@ -729,7 +744,14 @@ test('validates JSON mappings against referenced target input schemas', async ()
   const reviewedContent = { temperature: 72.5, label: 'reviewed value' }
   await markJsonContentReviewed(campaign, reviewedContent)
   const jsonResolver = createJsonFileNodeValueResolver(
-    [{ id: 'server-1', url: '/jupyter', token: 'secret', label: 'Files' }],
+    [
+      {
+        id: 'server-1',
+        url: '/ijupyterhub/user/example',
+        token: 'secret',
+        label: 'Files',
+      },
+    ],
     makeJsonFileFetch(reviewedContent, () => {}),
   )
 
@@ -774,7 +796,14 @@ test('materializes a whole JSON document from the empty root pointer', async () 
   const document = { temperature: 72.5, nested: { enabled: true } }
   await markJsonContentReviewed(campaign, document)
   const jsonResolver = createJsonFileNodeValueResolver(
-    [{ id: 'server-1', url: '/jupyter', token: 'secret', label: 'Files' }],
+    [
+      {
+        id: 'server-1',
+        url: '/ijupyterhub/user/example',
+        token: 'secret',
+        label: 'Files',
+      },
+    ],
     makeJsonFileFetch(document, () => {}),
   )
 
@@ -822,7 +851,14 @@ test('materializes the JSON root into an open-ended object input', async () => {
   }
   await markJsonContentReviewed(campaign, document)
   const jsonResolver = createJsonFileNodeValueResolver(
-    [{ id: 'server-1', url: '/jupyter', token: 'secret', label: 'Files' }],
+    [
+      {
+        id: 'server-1',
+        url: '/ijupyterhub/user/example',
+        token: 'secret',
+        label: 'Files',
+      },
+    ],
     makeJsonFileFetch(document, () => {}),
   )
 
@@ -848,7 +884,14 @@ test('materializes a root JSON scalar from the empty root pointer', async () => 
   ]
   await markJsonContentReviewed(campaign, 'latest root value')
   const jsonResolver = createJsonFileNodeValueResolver(
-    [{ id: 'server-1', url: '/jupyter', token: 'secret', label: 'Files' }],
+    [
+      {
+        id: 'server-1',
+        url: '/ijupyterhub/user/example',
+        token: 'secret',
+        label: 'Files',
+      },
+    ],
     makeJsonFileFetch('latest root value', () => {}),
   )
 
@@ -868,7 +911,14 @@ test('blocks execution when a mapped JSON Pointer was removed', async () => {
   const changedContent = { label: 'temperature removed' }
   await markJsonContentReviewed(campaign, changedContent)
   const jsonResolver = createJsonFileNodeValueResolver(
-    [{ id: 'server-1', url: '/jupyter', token: 'secret', label: 'Files' }],
+    [
+      {
+        id: 'server-1',
+        url: '/ijupyterhub/user/example',
+        token: 'secret',
+        label: 'Files',
+      },
+    ],
     makeJsonFileFetch(changedContent, () => {}),
   )
 
@@ -887,7 +937,14 @@ test('blocks execution when a mapped JSON field changes to an incompatible type'
   const changedContent = { temperature: 'hot', label: 'unchanged' }
   await markJsonContentReviewed(campaign, changedContent)
   const jsonResolver = createJsonFileNodeValueResolver(
-    [{ id: 'server-1', url: '/jupyter', token: 'secret', label: 'Files' }],
+    [
+      {
+        id: 'server-1',
+        url: '/ijupyterhub/user/example',
+        token: 'secret',
+        label: 'Files',
+      },
+    ],
     makeJsonFileFetch(changedContent, () => {}),
   )
 
@@ -908,7 +965,14 @@ test('blocks execution when reviewed JSON content changes without changing mappe
     label: 'reviewed value',
   })
   const jsonResolver = createJsonFileNodeValueResolver(
-    [{ id: 'server-1', url: '/jupyter', token: 'secret', label: 'Files' }],
+    [
+      {
+        id: 'server-1',
+        url: '/ijupyterhub/user/example',
+        token: 'secret',
+        label: 'Files',
+      },
+    ],
     makeJsonFileFetch({ temperature: 73.5, label: 'changed value' }, () => {}),
   )
 
@@ -926,7 +990,14 @@ test('blocks execution when the saved JSON review hash is missing', async () => 
   const campaign = makeJsonFileCampaign()
   delete (campaign.nodes[0]!.data as { contentHash?: string }).contentHash
   const jsonResolver = createJsonFileNodeValueResolver(
-    [{ id: 'server-1', url: '/jupyter', token: 'secret', label: 'Files' }],
+    [
+      {
+        id: 'server-1',
+        url: '/ijupyterhub/user/example',
+        token: 'secret',
+        label: 'Files',
+      },
+    ],
     makeJsonFileFetch(
       { temperature: 72.5, label: 'unreviewed value' },
       () => {},

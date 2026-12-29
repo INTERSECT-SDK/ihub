@@ -16,6 +16,10 @@ import type {
 } from '@ihub/utils/types/campaign'
 import type { JupyterServerConfig } from '@ihub/utils/types/notebook'
 import type { ContentFile, ContentResponse } from '@ihub/utils/types/types'
+import {
+  buildProjectContentsReadUrl,
+  getJupyterUserFromServerUrl,
+} from '@ihub/utils/helpers/project-contents'
 import { useEffect, useMemo, useState } from 'react'
 
 import { useCampaignActions } from '../../state/campaignContext'
@@ -50,10 +54,6 @@ type PickerProps = {
   isSelecting?: boolean
 }
 
-function encodePath(path: string): string {
-  return path.split('/').map(encodeURIComponent).join('/')
-}
-
 function JsonProjectFilePicker({
   opened,
   onClose,
@@ -76,12 +76,17 @@ function JsonProjectFilePicker({
 
   useEffect(() => {
     if (!opened || !server || !currentPath) return
+    const jupyterUser = getJupyterUserFromServerUrl(server.url)
+    if (!jupyterUser) {
+      setError('Unable to load Project Files.')
+      return
+    }
 
     const abortController = new AbortController()
     let isCurrentRequest = true
     setIsLoading(true)
     setError(null)
-    fetch(`${server.url}/api/contents/${encodePath(currentPath)}`, {
+    fetch(buildProjectContentsReadUrl(currentPath, jupyterUser), {
       headers: {
         Authorization: `Bearer ${server.token}`,
         'Content-Type': 'application/json',
