@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from ihub_server.services import contents as contents_module
-from ihub_server.services.contents import ContentService
+from ihub_server.services.contents import ContentService, build_renamed_ichat_content
 from ihub_server.services.errors import (
     BadRequestError,
     ConflictError,
@@ -311,7 +311,6 @@ def test_rename_content_forwards_patch_and_destination_path(monkeypatch):
 
 
 def test_build_renamed_ichat_content_updates_only_chat_name():
-    service = ContentService()
     chat_data = {
         "chatId": "chat-1",
         "chatName": "original.ichat",
@@ -326,7 +325,7 @@ def test_build_renamed_ichat_content_updates_only_chat_name():
         "content": json.dumps(chat_data),
     }
 
-    result = service._build_renamed_ichat_content(
+    result = build_renamed_ichat_content(
         source_content,
         "renamed δ.ichat",
     )
@@ -360,10 +359,8 @@ def test_build_renamed_ichat_content_updates_only_chat_name():
     ],
 )
 def test_build_renamed_ichat_content_rejects_unsupported_documents(source_content):
-    service = ContentService()
-
     with pytest.raises(BadRequestError, match="chat file"):
-        service._build_renamed_ichat_content(source_content, "renamed.ichat")
+        build_renamed_ichat_content(source_content, "renamed.ichat")
 
 
 def test_rename_ichat_reads_renames_and_saves_updated_chat(monkeypatch):

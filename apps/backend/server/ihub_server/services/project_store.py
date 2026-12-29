@@ -1,5 +1,7 @@
 """Server-owned project file store backed by an S3-compatible bucket (e.g. RustFS)."""
 
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Self
 from uuid import UUID
 
@@ -12,6 +14,15 @@ from ihub_server.services.errors import BadRequestError, NotFoundError
 
 # S3 DeleteObjects accepts at most this many keys per request.
 _DELETE_BATCH_SIZE = 1000
+
+
+@dataclass(frozen=True)
+class StoredFile:
+    """A file's project-relative path and the metadata S3 keeps for it."""
+
+    path: str
+    size: int
+    last_modified: datetime
 
 
 class S3ProjectStore:
@@ -49,10 +60,28 @@ class S3ProjectStore:
                 raise
             self.client.create_bucket(Bucket=self.bucket)
 
-    def list_files(self, project_id: UUID) -> list[str]:
-        """Return every file path in the project, relative to the project root."""
+    def list_files(self, project_id: UUID) -> list[StoredFile]:
+        """Return every file in the project, with paths relative to the project root."""
         prefix = _project_prefix(project_id)
-        return [key.removeprefix(prefix) for key in self._list_keys(prefix)]
+        paginator = self.client.get_paginator("list_objects_v2")
+        return [
+            StoredFile(item["Key"].removeprefix(prefix), item["Size"], item["LastModified"])
+            for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix)
+            for item in page.get("Contents", [])
+        ]
+
+    def stat_file(self, project_id: UUID, path: str) -> StoredFile:
+        """Return a file's metadata, or raise NotFoundError."""
+        try:
+            response = self.client.head_object(
+                Bucket=self.bucket, Key=_object_key(project_id, path)
+            )
+        except ClientError as exc:
+            if _error_code(exc) in {"404", "NoSuchKey"}:
+                msg = "File not found."
+                raise NotFoundError(msg) from exc
+            raise
+        return StoredFile(path, response["ContentLength"], response["LastModified"])
 
     def read_file(self, project_id: UUID, path: str) -> bytes:
         """Return a file's bytes, or raise NotFoundError."""
@@ -75,21 +104,14 @@ class S3ProjectStore:
 
     def delete_project(self, project_id: UUID) -> None:
         """Delete every file in the project."""
-        keys = self._list_keys(_project_prefix(project_id))
+        prefix = _project_prefix(project_id)
+        keys = [f"{prefix}{stored.path}" for stored in self.list_files(project_id)]
         for start in range(0, len(keys), _DELETE_BATCH_SIZE):
             batch = keys[start : start + _DELETE_BATCH_SIZE]
             self.client.delete_objects(
                 Bucket=self.bucket,
                 Delete={"Objects": [{"Key": key} for key in batch], "Quiet": True},
             )
-
-    def _list_keys(self, prefix: str) -> list[str]:
-        paginator = self.client.get_paginator("list_objects_v2")
-        return [
-            item["Key"]
-            for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix)
-            for item in page.get("Contents", [])
-        ]
 
 
 def create_project_store(settings: Settings) -> S3ProjectStore | None:
@@ -105,14 +127,19 @@ def _project_prefix(project_id: UUID) -> str:
     return f"projects/{project_id}/"
 
 
-def _object_key(project_id: UUID, path: str) -> str:
-    """Map a project-relative path to its key, rejecting anything that could escape it."""
+def check_relative_path(path: str) -> None:
+    """Reject a project-relative path that could escape the project or is malformed."""
     segments = path.split("/")
     if any(
         segment in {"", ".", ".."} or "\\" in segment or "\x00" in segment for segment in segments
     ):
         msg = "Invalid project file path."
         raise BadRequestError(msg)
+
+
+def _object_key(project_id: UUID, path: str) -> str:
+    """Map a project-relative path to its key, rejecting anything that could escape it."""
+    check_relative_path(path)
     return f"{_project_prefix(project_id)}{path}"
 
 

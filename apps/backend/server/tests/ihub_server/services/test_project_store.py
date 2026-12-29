@@ -11,6 +11,10 @@ from ihub_server.services.project_store import S3ProjectStore, create_project_st
 BUCKET = "ihub-projects"
 
 
+def paths(stored_files):
+    return [stored.path for stored in stored_files]
+
+
 @pytest.fixture
 def s3_client():
     with mock_aws():
@@ -40,7 +44,20 @@ def test_written_files_can_be_read_and_listed(store):
     store.write_file(project_id, "data/results.json", b"[1, 2]")
 
     assert store.read_file(project_id, "data/results.json") == b"[1, 2]"
-    assert store.list_files(project_id) == ["data/results.json", "notebook.ipynb"]
+    assert paths(store.list_files(project_id)) == ["data/results.json", "notebook.ipynb"]
+
+
+def test_stat_and_list_report_size_and_modified_time(store):
+    project_id = uuid4()
+    store.write_file(project_id, "notes.txt", b"hello")
+
+    stored = store.stat_file(project_id, "notes.txt")
+
+    assert (stored.path, stored.size) == ("notes.txt", 5)
+    assert stored.last_modified.tzinfo is not None
+    assert store.list_files(project_id) == [stored]
+    with pytest.raises(NotFoundError):
+        store.stat_file(project_id, "missing.txt")
 
 
 def test_projects_do_not_see_each_others_files(store):
@@ -50,6 +67,8 @@ def test_projects_do_not_see_each_others_files(store):
     assert store.list_files(project_id) == []
     with pytest.raises(NotFoundError):
         store.read_file(project_id, "secret.txt")
+    with pytest.raises(NotFoundError):
+        store.stat_file(project_id, "secret.txt")
 
 
 def test_deleted_file_is_no_longer_readable(store):
@@ -73,7 +92,7 @@ def test_delete_project_removes_only_that_projects_files(store):
     store.delete_project(project_id)
 
     assert store.list_files(project_id) == []
-    assert store.list_files(other_project_id) == ["keep.txt"]
+    assert paths(store.list_files(other_project_id)) == ["keep.txt"]
 
 
 @pytest.mark.parametrize(
@@ -84,6 +103,7 @@ def test_unsafe_paths_are_rejected_on_every_operation(store, path):
     project_id = uuid4()
     operations = (
         lambda: store.read_file(project_id, path),
+        lambda: store.stat_file(project_id, path),
         lambda: store.write_file(project_id, path, b"x"),
         lambda: store.delete_file(project_id, path),
     )

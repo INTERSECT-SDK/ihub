@@ -29,6 +29,7 @@ from ihub_server.services.llm import LLMService
 from ihub_server.services.mcp_servers import MCPServerService
 from ihub_server.services.orchestrator import OrchestratorService
 from ihub_server.services.orchestrator_events import OrchestratorEventService
+from ihub_server.services.project_files import ProjectFileService
 from ihub_server.services.projects import ProjectService
 from ihub_server.services.remote_agent_servers import RemoteAgentServerService
 from ihub_server.services.services import ServiceService
@@ -45,10 +46,12 @@ class Principal:
 
 @dataclass(frozen=True)
 class ProjectUploadDependencies:
-    """Application services used only by project-file uploads."""
+    """Application services used by project-file uploads and renames."""
 
     project_service: ProjectService
     lock_manager: UploadLockManager
+    # None under PROJECT_STORE=jupyter, where files go through the user's Jupyter server.
+    project_files: ProjectFileService | None = None
 
 
 def get_principal(user: UserDep) -> Principal:
@@ -210,12 +213,24 @@ def get_project_service(session: SessionDep, connection: HTTPConnection) -> Proj
     return ProjectService(session, connection.app.state.project_store)
 
 
+def get_project_file_service(
+    project_service: Annotated[ProjectService, Depends(get_project_service)],
+    connection: HTTPConnection,
+) -> ProjectFileService | None:
+    """Return the S3 project file service, or None under PROJECT_STORE=jupyter."""
+    project_store = connection.app.state.project_store
+    if project_store is None:
+        return None
+    return ProjectFileService(project_service, project_store)
+
+
 def get_project_upload_dependencies(
     project_service: Annotated[ProjectService, Depends(get_project_service)],
     lock_manager: Annotated[UploadLockManager, Depends(get_upload_lock_manager)],
+    project_files: Annotated[ProjectFileService | None, Depends(get_project_file_service)],
 ) -> ProjectUploadDependencies:
-    """Bundle project authorization and target-lock services for uploads."""
-    return ProjectUploadDependencies(project_service, lock_manager)
+    """Bundle project authorization, target-lock and file-store services for uploads."""
+    return ProjectUploadDependencies(project_service, lock_manager, project_files)
 
 
 BrokerServiceDep = Annotated[BrokerService, Depends(get_broker_service)]
@@ -248,6 +263,9 @@ HealthcheckServiceDep = Annotated[HealthcheckService, Depends(get_healthcheck_se
 OrchestratorServiceDep = Annotated[OrchestratorService, Depends(get_orchestrator_service)]
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 ProjectServiceDep = Annotated[ProjectService, Depends(get_project_service)]
+
+
+ProjectFileServiceDep = Annotated[ProjectFileService | None, Depends(get_project_file_service)]
 ProjectUploadDependenciesDep = Annotated[
     ProjectUploadDependencies, Depends(get_project_upload_dependencies)
 ]
