@@ -1,0 +1,94 @@
+name: Frontend Code Checks
+
+# Runs the Hub and shared campaign unit tests, then the Hub Playwright suites.
+# The Playwright fixtures fake every API request in the browser, so the suites
+# run against a production build of the Hub alone (no Nginx or backend).
+# Node matches the Hub Dockerfile; pnpm comes from the root packageManager.
+on:
+  pull_request:
+    branches: [main, "release/**"]
+  push:
+    branches: [main, "release/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies from the lockfile
+        run: pnpm install --frozen-lockfile
+
+      - name: Hub unit tests
+        run: pnpm -C apps/frontend/hub test:unit
+
+      - name: Campaign unit tests
+        run: pnpm -C packages/ui test:campaign
+
+  playwright:
+    name: playwright (hub)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PLAYWRIGHT_HUB_URL: http://127.0.0.1:3000/hub
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies from the lockfile
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium
+        run: pnpm -C apps/frontend/hub exec playwright install --with-deps chromium
+
+      - name: Build the Hub
+        run: pnpm -C apps/frontend/hub build
+
+      # Playwright reuses this server instead of starting `next dev`.
+      - name: Start the Hub
+        run: |
+          pnpm -C apps/frontend/hub start > hub.log 2>&1 &
+          for _ in $(seq 60); do
+            curl -sf -o /dev/null "$PLAYWRIGHT_HUB_URL/health" && exit 0
+            sleep 1
+          done
+          cat hub.log
+          exit 1
+
+      - name: Project files suite
+        run: pnpm -C apps/frontend/hub test:project-files:e2e
+
+      - name: Launcher tour suite
+        if: ${{ !cancelled() }}
+        run: pnpm -C apps/frontend/hub test:launcher-tour:e2e
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-output
+          path: apps/frontend/hub/output/playwright/
+          retention-days: 7

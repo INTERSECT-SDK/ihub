@@ -59,6 +59,14 @@ Each Playwright configuration starts or reuses the Hub development server on
 port 3000. Reports, traces, and screenshots are written under
 `apps/frontend/hub/output/playwright/`.
 
+The fixtures fake every API request in the browser, so the suites can also run
+against the Hub alone, without Nginx. Set `PLAYWRIGHT_HUB_URL` to the Hub's
+URL, as CI does (`.github/workflows/frontend-checks.yaml`):
+
+```
+PLAYWRIGHT_HUB_URL=http://127.0.0.1:3000/hub pnpm -C apps/frontend/hub test:project-files:e2e
+```
+
 ## Add a New Package
 
 Be sure you are **in this folder** before installing a new library. You install a new package by:
