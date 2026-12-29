@@ -33,8 +33,9 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      # Only the frontend packages: the backend workspaces' install scripts need PDM.
       - name: Install dependencies from the lockfile
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --filter "hub..." --filter "@ihub/ui..."
 
       - name: Hub unit tests
         run: pnpm -C apps/frontend/hub test:unit
@@ -58,8 +59,9 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      # Only the frontend packages: the backend workspaces' install scripts need PDM.
       - name: Install dependencies from the lockfile
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --filter "hub..." --filter "@ihub/ui..."
 
       - name: Install Chromium
         run: pnpm -C apps/frontend/hub exec playwright install --with-deps chromium
