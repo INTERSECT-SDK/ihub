@@ -255,6 +255,17 @@ class StatefulProjectFilesFixture {
       return
     }
 
+    // Reads go through the iHub API; saves still go straight to Jupyter.
+    const readPrefix = '/api/v1/contents/read/'
+    if (pathname.startsWith(readPrefix)) {
+      await this.handleContents(
+        route,
+        request,
+        decodePath(pathname.slice(readPrefix.length)),
+      )
+      return
+    }
+
     const contentsMarker = '/api/contents/'
     const contentsIndex = pathname.indexOf(contentsMarker)
     if (pathname.startsWith('/ijupyterhub/user/') && contentsIndex !== -1) {

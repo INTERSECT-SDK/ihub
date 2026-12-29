@@ -7,6 +7,10 @@ import type {
 } from '@ihub/utils/types/campaign'
 import type { JupyterServerConfig } from '@ihub/utils/types/notebook'
 import type { ContentFile } from '@ihub/utils/types/types'
+import {
+  buildProjectContentsReadUrl,
+  getJupyterUserFromServerUrl,
+} from '@ihub/utils/helpers/project-contents'
 
 export type LoadedJsonProjectFile = {
   value: unknown
@@ -179,10 +183,6 @@ export function resolveJsonPointer(value: unknown, pointer: string): unknown {
   return current
 }
 
-function encodePath(path: string): string {
-  return path.split('/').map(encodeURIComponent).join('/')
-}
-
 /**
  * Validates that a path is a relative project file path with no traversal.
  *
@@ -201,12 +201,12 @@ export function validateProjectRelativePath(path: string): void {
 }
 
 /**
- * Builds the Jupyter Contents API URL for a project JSON file reference.
+ * Builds the iHub contents API URL for a project JSON file reference.
  *
- * @param serverUrl - Base URL of the selected Jupyter server.
+ * @param serverUrl - Base URL of the selected Jupyter server, naming its user.
  * @param reference - Project/file identifiers for the target JSON document.
  * @returns Fully encoded contents endpoint URL.
- * @throws Error When the project ID or file path is invalid.
+ * @throws Error When the project ID, file path, or server user is invalid.
  */
 export function buildJsonFileContentsUrl(
   serverUrl: string,
@@ -221,8 +221,12 @@ export function buildJsonFileContentsUrl(
     throw new Error('the project ID is invalid')
   }
   validateProjectRelativePath(reference.path)
+  const jupyterUser = getJupyterUserFromServerUrl(serverUrl)
+  if (!jupyterUser) {
+    throw new Error('the Jupyter user is unknown for this server')
+  }
   const fullPath = `projects/${reference.projectId}/${reference.path}`
-  return `${serverUrl}/api/contents/${encodePath(fullPath)}`
+  return buildProjectContentsReadUrl(fullPath, jupyterUser)
 }
 
 /**

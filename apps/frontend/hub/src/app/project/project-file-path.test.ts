@@ -3,10 +3,12 @@ import test from 'node:test'
 
 import {
   buildJupyterContentsUrl,
+  buildProjectContentsReadUrl,
   buildProjectEditorRoute,
   buildProjectFileRoute,
   encodePathSegments,
   getProjectFileNameForDisplay,
+  getJupyterUserFromServerUrl,
   getLogicalFilePath,
 } from './project-file-path.ts'
 
@@ -64,4 +66,29 @@ test('renders names created by the legacy double-encoded launcher', () => {
     getProjectFileNameForDisplay('New%20LLM%20Chat%202.ichat'),
     'New LLM Chat 2.ichat',
   )
+})
+
+test('reads project contents through the iHub API for the Jupyter user', () => {
+  assert.equal(
+    buildProjectContentsReadUrl(
+      'projects/project-id/nested folder/literal%23name.json',
+      'dev.user+test@example.com',
+    ),
+    '/api/v1/contents/read/projects/project-id/nested%20folder/literal%2523name.json' +
+      '?jupyter_user=dev.user%2Btest%40example.com',
+  )
+})
+
+test('parses the Jupyter user from a JupyterHub user-server URL', () => {
+  assert.equal(
+    getJupyterUserFromServerUrl('/ijupyterhub/user/dev.user@example.com'),
+    'dev.user@example.com',
+  )
+  assert.equal(
+    getJupyterUserFromServerUrl(
+      'http://localhost/ijupyterhub/user/dev.user%40example.com/',
+    ),
+    'dev.user@example.com',
+  )
+  assert.equal(getJupyterUserFromServerUrl('http://localhost:8888'), null)
 })

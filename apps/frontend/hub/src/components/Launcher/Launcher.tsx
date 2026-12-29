@@ -20,7 +20,8 @@ import { useRef, useState } from 'react'
 import type { LauncherCapability } from '@/types.ts'
 import { IHubIconCube, IHubIconSearch } from '@ihub/utils/icons'
 import {
-  buildJupyterContentsUrl,
+  buildProjectContentsReadUrl,
+  getJupyterUserFromServerUrl,
   buildProjectFileRoute,
 } from '@/app/project/project-file-path.ts'
 import {
@@ -96,8 +97,10 @@ export default function Launcher() {
     const projectId = String(project_id)
     const jupyterServer = jupyterServers[0]
     const extension = selectedApp.file_extension
+    const jupyterUser =
+      jupyterServer && getJupyterUserFromServerUrl(jupyterServer.url)
 
-    if (!extension || !jupyterServer) {
+    if (!extension || !jupyterServer || !jupyterUser) {
       setCreationError('A connected Jupyter server is required.')
       return
     }
@@ -108,7 +111,7 @@ export default function Launcher() {
 
     try {
       const response = await fetch(
-        buildJupyterContentsUrl(jupyterServer.url, `projects/${projectId}`),
+        buildProjectContentsReadUrl(`projects/${projectId}`, jupyterUser),
         {
           headers: {
             Authorization: `Bearer ${jupyterServer.token}`,

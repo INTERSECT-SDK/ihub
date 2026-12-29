@@ -51,3 +51,9 @@ export function buildJupyterContentsUrl(
 ): string {
   return `${jupyterServerBaseUrl}/api/contents/${encodePathSegments(contentsPath)}`
 }
+
+// Shared with packages/ui so every project-file read goes through the iHub API.
+export {
+  buildProjectContentsReadUrl,
+  getJupyterUserFromServerUrl,
+} from '@ihub/utils/helpers/project-contents'
