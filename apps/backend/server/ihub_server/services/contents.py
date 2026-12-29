@@ -148,7 +148,7 @@ class ContentService:
             jupyter_token,
         )
         new_filename = validated_new_path.rsplit("/", 1)[-1]
-        updated_content = self._build_renamed_ichat_content(
+        updated_content = build_renamed_ichat_content(
             source_content,
             new_filename,
         )
@@ -219,42 +219,6 @@ class ContentService:
             jupyter_token,
             json={"path": new_path},
         )
-
-    def _build_renamed_ichat_content(
-        self,
-        source_content: Mapping[str, Any],
-        new_filename: str,
-    ) -> dict[str, Any]:
-        """Validate an ICHAT document and update its embedded chat name."""
-        if (
-            source_content.get("type") != "file"
-            or source_content.get("format") != "text"
-            or not isinstance(source_content.get("content"), str)
-        ):
-            msg = "The chat file does not contain supported text content."
-            raise BadRequestError(msg)
-
-        try:
-            chat_data = json.loads(source_content["content"])
-        except (TypeError, json.JSONDecodeError) as exc:
-            msg = "The chat file does not contain valid JSON."
-            raise BadRequestError(msg) from exc
-
-        if (
-            not isinstance(chat_data, dict)
-            or not isinstance(chat_data.get("chatName"), str)
-            or not isinstance(chat_data.get("participants"), list)
-            or not isinstance(chat_data.get("messages"), list)
-        ):
-            msg = "The chat file does not contain a supported chat document."
-            raise BadRequestError(msg)
-
-        chat_data["chatName"] = new_filename
-        return {
-            "type": "file",
-            "format": "text",
-            "content": json.dumps(chat_data, indent=2, ensure_ascii=False),
-        }
 
     async def get_files(
         self,
@@ -430,3 +394,39 @@ class ContentService:
             raise ConflictError(msg) from err
 
         raise UpstreamServiceError(msg, status_code=status_code) from err
+
+
+def build_renamed_ichat_content(
+    source_content: Mapping[str, Any],
+    new_filename: str,
+) -> dict[str, Any]:
+    """Validate an ICHAT document and update its embedded chat name."""
+    if (
+        source_content.get("type") != "file"
+        or source_content.get("format") != "text"
+        or not isinstance(source_content.get("content"), str)
+    ):
+        msg = "The chat file does not contain supported text content."
+        raise BadRequestError(msg)
+
+    try:
+        chat_data = json.loads(source_content["content"])
+    except (TypeError, json.JSONDecodeError) as exc:
+        msg = "The chat file does not contain valid JSON."
+        raise BadRequestError(msg) from exc
+
+    if (
+        not isinstance(chat_data, dict)
+        or not isinstance(chat_data.get("chatName"), str)
+        or not isinstance(chat_data.get("participants"), list)
+        or not isinstance(chat_data.get("messages"), list)
+    ):
+        msg = "The chat file does not contain a supported chat document."
+        raise BadRequestError(msg)
+
+    chat_data["chatName"] = new_filename
+    return {
+        "type": "file",
+        "format": "text",
+        "content": json.dumps(chat_data, indent=2, ensure_ascii=False),
+    }

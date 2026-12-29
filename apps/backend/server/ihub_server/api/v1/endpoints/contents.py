@@ -12,14 +12,14 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request, Security
 from fastapi.security import HTTPBearer
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
-from starlette.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import Response, StreamingResponse
 
 from ihub_server.api.deps import (
     Principal,
     PrincipalDep,
-    ProjectServiceDep,
+    ProjectFileServiceDep,
     ProjectUploadDependencies,
-    UploadLockManagerDep,
     get_content_service,
     get_jupyterhub_service,
     get_principal,
@@ -40,9 +40,13 @@ from ihub_server.services.errors import (
 if TYPE_CHECKING:
     from ihub_server.services.contents import ContentService
     from ihub_server.services.jupyterhub import JupyterHubService
+    from ihub_server.services.project_files import ProjectFileService
 
 SUPPORTED_UPLOAD_EXTENSIONS = (".icmp", ".ipynb", ".ichat", ".ivis", ".txt", ".json")
 PROJECT_FILE_UPLOAD_MAX_BYTES = settings.PROJECT_FILE_UPLOAD_MAX_BYTES
+# Under PROJECT_STORE=s3 every user edits the same stored file, so upload and
+# rename locks are shared across users instead of scoped to one Jupyter server.
+PROJECT_STORE_LOCK_SCOPE = "project-store"
 
 
 class RenameContentRequest(BaseModel):
@@ -97,6 +101,7 @@ async def download_content(
     path: str,
     jupyter_user: str,
     principal: PrincipalDep,
+    project_files: ProjectFileServiceDep,
     jupyter_server_url: str | None = None,
     content_service: "ContentService" = content_service_dep,
     jupyterhub_service: "JupyterHubService" = jupyterhub_service_dep,
@@ -107,6 +112,19 @@ async def download_content(
         raise HTTPException(
             status_code=403,
             detail="Jupyter user must match authenticated user.",
+        )
+
+    if project_files is not None:
+        try:
+            data, media_type = await run_in_threadpool(
+                project_files.download, principal.email, path
+            )
+        except ServiceError as exc:
+            raise _http_exception(exc) from exc
+        return Response(
+            data,
+            media_type=media_type,
+            headers={"Content-Disposition": _content_disposition(path)},
         )
 
     jupyter_token = await _jupyter_token(req, principal.email, jupyterhub_service)
@@ -145,11 +163,23 @@ async def read_content(
     path: str,
     jupyter_user: str,
     principal: PrincipalDep,
+    project_files: ProjectFileServiceDep,
     content_service: "ContentService" = content_service_dep,
     jupyterhub_service: "JupyterHubService" = jupyterhub_service_dep,
 ):
     """Retrieve content from the authenticated user's contents API."""
     normalized_jupyter_user = _require_own_jupyter_user(jupyter_user, principal)
+    if project_files is not None:
+        try:
+            return await run_in_threadpool(
+                project_files.read,
+                principal.email,
+                path,
+                content=req.query_params.get("content") != "0",
+            )
+        except ServiceError as exc:
+            raise _http_exception(exc) from exc
+
     jupyter_token = await _jupyter_token(
         req,
         normalized_jupyter_user,
@@ -201,6 +231,16 @@ async def save_content(
             user_id = upload_dependencies.project_service.resolve_user_by_email(principal.email)
             upload_dependencies.project_service.require_edit_access(project_id, user_id)
             _validate_base64_upload(path, content)
+        except ServiceError as exc:
+            raise _http_exception(exc) from exc
+
+    project_files = upload_dependencies.project_files
+    if project_files is not None:
+        try:
+            async with upload_dependencies.lock_manager.lock(PROJECT_STORE_LOCK_SCOPE, "", path):
+                if is_base64_upload and not overwrite:
+                    await _require_new_project_file(project_files, principal.email, path)
+                return await run_in_threadpool(project_files.save, principal.email, path, content)
         except ServiceError as exc:
             raise _http_exception(exc) from exc
 
@@ -263,11 +303,10 @@ async def rename_content(
     jupyter_user: str,
     rename_request: RenameContentRequest,
     principal: PrincipalDep,
-    project_service: ProjectServiceDep,
-    upload_lock_manager: UploadLockManagerDep,
     jupyter_server_url: str | None = None,
     content_service: "ContentService" = content_service_dep,
     jupyterhub_service: "JupyterHubService" = jupyterhub_service_dep,
+    upload_dependencies: ProjectUploadDependencies = project_upload_dependencies_dep,
 ):
     """Rename a writable project file for an authenticated project editor."""
     normalized_jupyter_user = _jupyter_user(jupyter_user)
@@ -279,8 +318,18 @@ async def rename_content(
 
     try:
         project_id = _validate_project_file_rename(path, rename_request.path)
+        project_service = upload_dependencies.project_service
+        upload_lock_manager = upload_dependencies.lock_manager
         user_id = project_service.resolve_user_by_email(principal.email)
         project_service.require_edit_access(project_id, user_id)
+        project_files = upload_dependencies.project_files
+        if project_files is not None:
+            async with upload_lock_manager.lock_many(
+                PROJECT_STORE_LOCK_SCOPE, "", (path, rename_request.path)
+            ):
+                return await run_in_threadpool(
+                    project_files.rename, principal.email, path, rename_request.path
+                )
         jupyter_token = await _jupyter_token(req, principal.email, jupyterhub_service)
         base_url = _jupyterhub_base_url(req, jupyter_server_url)
         async with upload_lock_manager.lock_many(
@@ -310,12 +359,20 @@ async def delete_content(
     path: str,
     jupyter_user: str,
     principal: PrincipalDep,
+    project_files: ProjectFileServiceDep,
     jupyter_server_url: str | None = None,
     content_service: "ContentService" = content_service_dep,
     jupyterhub_service: "JupyterHubService" = jupyterhub_service_dep,
 ):
     """Delete content from the authenticated user's contents API."""
     normalized_jupyter_user = _require_own_jupyter_user(jupyter_user, principal)
+    if project_files is not None:
+        try:
+            await run_in_threadpool(project_files.delete, principal.email, path)
+        except ServiceError as exc:
+            raise _http_exception(exc) from exc
+        return {}
+
     jupyter_token = await _jupyter_token(
         req,
         normalized_jupyter_user,
@@ -343,11 +400,18 @@ async def get_files(
     project: str,
     jupyter_user: str,
     principal: PrincipalDep,
+    project_files: ProjectFileServiceDep,
     content_service: "ContentService" = content_service_dep,
     jupyterhub_service: "JupyterHubService" = jupyterhub_service_dep,
 ):
     """Retrieve a directory model from the authenticated user's contents API."""
     normalized_jupyter_user = _require_own_jupyter_user(jupyter_user, principal)
+    if project_files is not None:
+        try:
+            return await run_in_threadpool(project_files.read, principal.email, project)
+        except ServiceError as exc:
+            raise _http_exception(exc) from exc
+
     jupyter_token = await _jupyter_token(
         req,
         normalized_jupyter_user,
@@ -362,6 +426,18 @@ async def get_files(
         )
     except ServiceError as exc:
         raise _http_exception(exc) from exc
+
+
+async def _require_new_project_file(
+    project_files: "ProjectFileService", user_email: str, path: str
+) -> None:
+    """Raise ConflictError when an upload without overwrite targets an existing file."""
+    try:
+        await run_in_threadpool(project_files.read, user_email, path, content=False)
+    except NotFoundError:
+        return
+    msg = "A file with this name already exists."
+    raise ConflictError(msg)
 
 
 def _upstream_query(req: Request) -> dict[str, str]:
