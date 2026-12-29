@@ -44,8 +44,8 @@ import {
 } from '../../project-file-coordination.ts'
 import {
   buildProjectContentsReadUrl,
+  buildProjectContentsSaveUrl,
   buildProjectFileRoute,
-  encodePathSegments,
   getJupyterUserFromServerUrl,
 } from '../../project-file-path.ts'
 import { tabMatchesProjectFile } from '@/hooks/tab-state.ts'
@@ -161,35 +161,36 @@ function normalizeErrorMessage(error: unknown): string {
 }
 
 /**
- * Persists an editor document to Jupyter contents API at the provided path.
+ * Persists an editor document through the iHub contents API.
  */
 async function saveDocument(
   path: string,
   content: EditorDocument,
-  jupyter_url: string,
+  jupyterServerUrl: string,
   jupyter_token: string,
 ) {
+  const jupyterUser = getJupyterUserFromServerUrl(jupyterServerUrl)
+  if (!jupyterUser) {
+    throw new Error('The Jupyter server URL does not name a user.')
+  }
   const requestContent =
     content.type === 'notebook'
       ? content.content
       : JSON.stringify(content.content)
 
-  const response = await fetch(
-    `${jupyter_url}/api/contents/${encodePathSegments(path)}`,
-    {
-      method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${jupyter_token}`,
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-cache',
-        Pragma: 'no-cache',
-      },
-      body: JSON.stringify({
-        ...content,
-        content: requestContent,
-      }),
+  const response = await fetch(buildProjectContentsSaveUrl(path, jupyterUser), {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${jupyter_token}`,
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-cache',
+      Pragma: 'no-cache',
     },
-  )
+    body: JSON.stringify({
+      ...content,
+      content: requestContent,
+    }),
+  })
 
   await assertSuccessfulSaveResponse(response)
 }
@@ -390,7 +391,7 @@ export default function ClientPage({ project_id, file_path }: ClientPageProps) {
         await saveDocument(
           currentContentPath,
           documentToSave.document,
-          jupyterServerBaseUrl,
+          jupyterServer.url,
           jupyterServer.token,
         )
         commitLoadedDocument(
@@ -721,24 +722,11 @@ export default function ClientPage({ project_id, file_path }: ClientPageProps) {
         }
 
         const createMissingFile = async (): Promise<EditorDocument> => {
-          for (const dirPath of ['projects', `projects/${project_id}`]) {
-            const dirRes = await fetch(
-              `${jupyterServerBaseUrl}/api/contents/${dirPath}`,
-              {
-                method: 'PUT',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${jupyterServer.token}`,
-                },
-                body: JSON.stringify({ type: 'directory' }),
-              },
-            )
-            if (!dirRes.ok && dirRes.status !== 409) {
-              const text = await readResponseText(dirRes)
-              throw new Error(
-                `Error creating directory ${dirPath}: ${dirRes.status} ${text}`,
-              )
-            }
+          // Project folders are not saved: the server creates the project's
+          // folder, and the S3 store has none.
+          const jupyterUser = getJupyterUserFromServerUrl(jupyterServer.url)
+          if (!jupyterUser) {
+            throw new Error('The Jupyter server URL does not name a user.')
           }
 
           const empty_document = createEmptyDocument(
@@ -753,7 +741,7 @@ export default function ClientPage({ project_id, file_path }: ClientPageProps) {
           }
 
           const createFileResponse = await fetch(
-            `${jupyterServerBaseUrl}/api/contents/${encodePathSegments(requestedContentPath)}`,
+            buildProjectContentsSaveUrl(requestedContentPath, jupyterUser),
             {
               method: 'PUT',
               headers: {

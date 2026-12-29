@@ -240,8 +240,18 @@ class StatefulProjectFilesFixture {
       return
     }
 
-    if (pathname.startsWith('/api/v1/contents/save/')) {
-      await this.handleUpload(route, request, url)
+    const savePrefix = '/api/v1/contents/save/'
+    if (pathname.startsWith(savePrefix)) {
+      // Uploads send base64 file content; the editor saves text and notebooks.
+      if ((await readJsonBody(request)).format === 'base64') {
+        await this.handleUpload(route, request, url)
+      } else {
+        await this.handleContents(
+          route,
+          request,
+          decodePath(pathname.slice(savePrefix.length)),
+        )
+      }
       return
     }
 
@@ -255,7 +265,6 @@ class StatefulProjectFilesFixture {
       return
     }
 
-    // Reads go through the iHub API; saves still go straight to Jupyter.
     const readPrefix = '/api/v1/contents/read/'
     if (pathname.startsWith(readPrefix)) {
       await this.handleContents(
@@ -263,16 +272,6 @@ class StatefulProjectFilesFixture {
         request,
         decodePath(pathname.slice(readPrefix.length)),
       )
-      return
-    }
-
-    const contentsMarker = '/api/contents/'
-    const contentsIndex = pathname.indexOf(contentsMarker)
-    if (pathname.startsWith('/ijupyterhub/user/') && contentsIndex !== -1) {
-      const logicalPath = decodePath(
-        pathname.slice(contentsIndex + contentsMarker.length),
-      )
-      await this.handleContents(route, request, logicalPath)
       return
     }
 
@@ -608,14 +607,11 @@ class StatefulProjectFilesFixture {
   ): Promise<void> {
     if (request.method() === 'PUT') {
       const body = await readJsonBody(request)
+      // Like the S3 project store, which has no folders to save.
       if (body.type === 'directory') {
-        this.seedDirectory(logicalPath)
-        await this.fulfillJson(
-          route,
-          undefined,
-          200,
-          this.tree.get(logicalPath),
-        )
+        await this.fulfillJson(route, undefined, 400, {
+          detail: 'Save a text, base64 or notebook file model.',
+        })
         return
       }
 
