@@ -70,11 +70,13 @@ Project file uploads are limited to 10 MiB by default. To change the limit, set
 raw file size in bytes. Nginx derives a JSON/base64 request-envelope limit from
 that value for backend project-file uploads under `/api`: four times the
 ceiling of the raw byte count divided by three, plus 46 bytes for the request
-JSON and 1 KiB of headroom. Direct Jupyter editor saves under `/ijupyterhub/`
-receive a separate worst-case allowance of twice the raw byte count, plus the
-same 46 bytes and 1 KiB, so quote- or backslash-heavy text remains within the
-limit after JSON escaping. The production and full-development Compose stacks
-pass the root `.env` value to both the backend and Nginx automatically. With
+JSON and 1 KiB of headroom. Editor saves through `/api/v1/contents/save/` (and
+requests under `/ijupyterhub/`) receive a separate worst-case allowance of
+twice the raw byte count, plus the same 46 bytes and 1 KiB, so quote- or
+backslash-heavy text remains within the limit after JSON escaping. The backend
+still enforces the raw limit on base64 uploads to that route. The production
+and full-development Compose stacks pass the root `.env` value to both the
+backend and Nginx automatically. With
 the lightweight `docker-compose.dev.yml` stack, set the same value in the root
 `.env` for Nginx and in `apps/backend/server/.env` for the host-run backend,
 then restart both services. Rebuild and recreate Nginx after changing the value
