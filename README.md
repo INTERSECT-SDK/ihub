@@ -335,6 +335,21 @@ This revokes legacy guest Jupyter tokens and stops the guest's running server
 without deleting guest files. The command is safe to run again if the guest
 account or server is already absent.
 
+When moving a deployment from `PROJECT_STORE=jupyter` to `PROJECT_STORE=s3`,
+copy existing project files from the shared `ihub_projects` volume into the
+bucket before switching. The server's environment needs the
+`PROJECT_STORE_S3_*` settings; drop `--dry-run` once the report looks right:
+
+```
+docker compose -f <compose file> run --rm --no-deps -e PROJECT_STORE=s3 \
+  -v ihub-services_ihub_projects:/projects:ro \
+  server python -m ihub_server.tools.migrate_project_files /projects --dry-run
+```
+
+Files already in the bucket are left untouched, so the command is safe to run
+again. Jupyter checkpoints, symlinks and entries that are not project folders
+are skipped and listed.
+
 Nginx serves the production stack at `https://<NGINX_SERVER_NAME>`, using the
 hostname configured in `.env`. HTTP requests redirect to HTTPS.
 
