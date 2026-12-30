@@ -1,0 +1,16 @@
+[project]
+name = "ihub-sync"
+version = "0.1.0"
+description = "Syncs iHub project files into the notebook server before kernels start."
+requires-python = ">=3.12"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["ihub_sync"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["jupyter_server_config.py"]

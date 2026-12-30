@@ -43,6 +43,9 @@ jobs:
       - name: Campaign unit tests
         run: pnpm -C packages/ui test:campaign
 
+      - name: Notebook unit tests
+        run: pnpm -C packages/ui test:notebook
+
   playwright:
     name: playwright (hub)
     runs-on: ubuntu-24.04

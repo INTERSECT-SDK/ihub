@@ -51,6 +51,10 @@ c.JupyterHub.cookie_options = {
 c.Spawner.environment = {
     "JUPYTERHUB_SINGLEUSER_APP": "jupyter_server.serverapp.ServerApp"
 }
+# iHub API base URL (serving /api/v1) for the notebook image's project sync;
+# unset leaves sync off.
+if os.environ.get("IHUB_API_URL"):
+    c.Spawner.environment["IHUB_API_URL"] = os.environ["IHUB_API_URL"]
 
 c.Spawner.cmd = ["jupyterhub-singleuser"]
 
@@ -85,19 +89,12 @@ if spawner == "docker":
     c.DockerSpawner.notebook_dir = notebook_dir
 
 
-    # Mount config into every user container
-    c.DockerSpawner.volumes = {
-        # "ihub_jupyter_single_user_config/jupyter_server_config.py": "/etc/jupyter/jupyter_server_config.py:ro",
-    }
-
     # Mount the real user's Docker volume on the host to the notebook user's
     # notebook directory in the container
-    c.DockerSpawner.volumes.update({
+    c.DockerSpawner.volumes = {
         "jupyterhub-user-{username}": notebook_dir,
-        "ihub-services_ihub_jupyter_single_user_config": "/etc/jupyter",
         "ihub-services_ihub_projects": notebook_dir + "/projects",
-        # "ihub_jupyter_shared_configs": {"bind": "/etc/jupyter", "mode": "ro"},
-    })
+    }
 
     expected_projects_mount = notebook_dir + "/projects"
     configured_projects_mount = c.DockerSpawner.volumes.get("ihub-services_ihub_projects")
@@ -136,17 +133,6 @@ elif spawner == "kubernetes":
         }
     ]
     c.KubeSpawner.volume_mounts = [{"name": "home", "mountPath": "/home/jovyan"}]
-
-    # Optional ConfigMap holding jupyter_server_config.py, mounted where
-    # Compose mounts the shared single-user config volume.
-    single_user_config_map = os.environ.get("KUBESPAWNER_SINGLE_USER_CONFIG_MAP")
-    if single_user_config_map:
-        c.KubeSpawner.volumes.append(
-            {"name": "single-user-config", "configMap": {"name": single_user_config_map}}
-        )
-        c.KubeSpawner.volume_mounts.append(
-            {"name": "single-user-config", "mountPath": "/etc/jupyter", "readOnly": True}
-        )
 else:
     raise ValueError(
         f"Unsupported JUPYTERHUB_SPAWNER={spawner!r}; expected 'docker' or 'kubernetes'."

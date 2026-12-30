@@ -2,7 +2,7 @@
 const { test }: typeof import('node:test') = require('node:test')
 const assert: typeof import('node:assert/strict') = require('node:assert/strict')
 
-const { createConnectionToJupyterSession } =
+const { createConnectionToJupyterSession, getNewSession } =
   require('./actions.ts') as typeof import('./actions')
 
 type JupyterServerConfig =
@@ -109,4 +109,30 @@ test('relative Jupyter URLs use WSS on the same HTTPS origin', async (t) => {
     socket.url,
     'wss://ihub.example.org/ijupyterhub/user/testuser/api/kernels/kernel-1/channels?token=token-1',
   )
+})
+
+test('new sessions use the notebook path so the kernel starts in its folder', async (t) => {
+  t.after(mockBrowser('http://localhost:8080'))
+  const originalFetch = globalThis.fetch
+  t.after(() => {
+    globalThis.fetch = originalFetch
+  })
+  let requestBody: unknown
+  globalThis.fetch = async (_url, init) => {
+    requestBody = JSON.parse(String(init?.body))
+    return new Response(JSON.stringify(jupyterSession))
+  }
+
+  await getNewSession(
+    createJupyterServer('/ijupyterhub/user/testuser/'),
+    'notebook.ipynb',
+    'projects/project-1/analysis/notebook.ipynb',
+  )
+
+  assert.deepEqual(requestBody, {
+    kernel: { name: 'python3' },
+    name: 'notebook.ipynb',
+    path: 'projects/project-1/analysis/notebook.ipynb',
+    type: 'notebook',
+  })
 })
