@@ -50,6 +50,35 @@ class JupyterHubService:
             raise ServiceError(msg)
         return jh_host.rstrip("/"), {"Authorization": f"token {jh_admin_token}"}
 
+    async def get_token_owner(self, token: str) -> str | None:
+        """Return the name of the user a JupyterHub API token belongs to.
+
+        Notebook pods hold such a token (``JUPYTERHUB_API_TOKEN``). Returns None
+        when the Hub rejects the token or it belongs to a service, not a user.
+        """
+        jh_host = os.environ.get("JH_HOST")
+        if not jh_host:
+            msg = "JupyterHub host not set."
+            raise ServiceError(msg)
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            try:
+                response = await client.get(
+                    f"{jh_host.rstrip('/')}/hub/api/user",
+                    headers={"Authorization": f"token {token}"},
+                )
+            except httpx.HTTPError as err:
+                msg = "Could not reach JupyterHub to check the token."
+                raise ServiceError(msg) from err
+        if response.status_code in (401, 403):
+            return None
+        if response.status_code != 200:
+            msg = f"JupyterHub returned {response.status_code} checking a token."
+            raise ServiceError(msg)
+        owner = response.json()
+        if owner.get("kind", "user") != "user" or not isinstance(owner.get("name"), str):
+            return None
+        return owner["name"]
+
     async def retire_user_access(
         self,
         user_id: str,

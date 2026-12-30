@@ -18,11 +18,16 @@ _DELETE_BATCH_SIZE = 1000
 
 @dataclass(frozen=True)
 class StoredFile:
-    """A file's project-relative path and the metadata S3 keeps for it."""
+    """A file's project-relative path and the metadata S3 keeps for it.
+
+    ``version`` is the object's ETag: it changes whenever the content does, so
+    sync clients can tell whether their copy is still current.
+    """
 
     path: str
     size: int
     last_modified: datetime
+    version: str
 
 
 class S3ProjectStore:
@@ -65,7 +70,12 @@ class S3ProjectStore:
         prefix = _project_prefix(project_id)
         paginator = self.client.get_paginator("list_objects_v2")
         return [
-            StoredFile(item["Key"].removeprefix(prefix), item["Size"], item["LastModified"])
+            StoredFile(
+                item["Key"].removeprefix(prefix),
+                item["Size"],
+                item["LastModified"],
+                _version(item["ETag"]),
+            )
             for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix)
             for item in page.get("Contents", [])
         ]
@@ -81,7 +91,9 @@ class S3ProjectStore:
                 msg = "File not found."
                 raise NotFoundError(msg) from exc
             raise
-        return StoredFile(path, response["ContentLength"], response["LastModified"])
+        return StoredFile(
+            path, response["ContentLength"], response["LastModified"], _version(response["ETag"])
+        )
 
     def read_file(self, project_id: UUID, path: str) -> bytes:
         """Return a file's bytes, or raise NotFoundError."""
@@ -141,6 +153,11 @@ def _object_key(project_id: UUID, path: str) -> str:
     """Map a project-relative path to its key, rejecting anything that could escape it."""
     check_relative_path(path)
     return f"{_project_prefix(project_id)}{path}"
+
+
+def _version(etag: str) -> str:
+    """S3 returns ETags quoted, as in HTTP; the version is the bare value."""
+    return etag.strip('"')
 
 
 def _error_code(exc: ClientError) -> str:

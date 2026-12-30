@@ -25,6 +25,10 @@ class ConflictError(ServiceError):
     """Raised when a request conflicts with current state."""
 
 
+class PreconditionFailedError(ServiceError):
+    """Raised when a conditional change targets a version that is no longer current."""
+
+
 class ForbiddenError(ServiceError):
     """Raised when the principal is not allowed to perform an action."""
 

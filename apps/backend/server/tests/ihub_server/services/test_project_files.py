@@ -11,6 +11,7 @@ from ihub_server.services.errors import (
     ConflictError,
     ForbiddenError,
     NotFoundError,
+    PreconditionFailedError,
 )
 from ihub_server.services.project_files import ProjectFileService
 from ihub_server.services.project_store import S3ProjectStore
@@ -216,3 +217,82 @@ def test_paths_outside_a_project_are_rejected(files, path):
 def test_folders_cannot_be_created_directly(files):
     with pytest.raises(BadRequestError):
         files.save(EDITOR, f"{ROOT}/new-folder", {"type": "directory"})
+
+
+def test_file_models_carry_the_stored_version(files):
+    path = f"{ROOT}/notes.txt"
+
+    saved = files.save(EDITOR, path, text_model("hello"))
+    listing = files.read(EDITOR, ROOT)
+
+    assert saved["version"]
+    assert files.read(EDITOR, path)["version"] == saved["version"]
+    assert [child["version"] for child in listing["content"]] == [saved["version"]]
+
+
+def test_save_with_the_current_version_replaces_the_file(files):
+    path = f"{ROOT}/notes.txt"
+    first = files.save(EDITOR, path, text_model("one"))
+
+    second = files.save(EDITOR, path, text_model("two"), if_match=first["version"])
+
+    assert second["version"] != first["version"]
+    assert files.read(EDITOR, path)["content"] == "two"
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_save_with_a_stale_version_is_refused_and_keeps_the_server_copy(files, existing):
+    path = f"{ROOT}/notes.txt"
+    if existing:
+        files.save(EDITOR, path, text_model("server copy"))
+
+    with pytest.raises(PreconditionFailedError):
+        files.save(EDITOR, path, text_model("local copy"), if_match="stale-version")
+
+    if existing:
+        assert files.read(EDITOR, path)["content"] == "server copy"
+    else:
+        with pytest.raises(NotFoundError):
+            files.read(EDITOR, path)
+
+
+def test_create_only_save_refuses_an_existing_file(files):
+    path = f"{ROOT}/notes.txt"
+    files.save(EDITOR, path, text_model("one"), create_only=True)
+
+    with pytest.raises(PreconditionFailedError):
+        files.save(EDITOR, path, text_model("two"), create_only=True)
+
+    assert files.read(EDITOR, path)["content"] == "one"
+
+
+def test_manifest_lists_every_project_file_with_its_version(files):
+    notes = files.save(EDITOR, f"{ROOT}/notes.txt", text_model("hello"))
+    nested = files.save(EDITOR, f"{ROOT}/data/run 1/results.json", text_model("[1]"))
+
+    manifest = files.manifest(VIEWER, ROOT)
+
+    assert manifest == {
+        "path": ROOT,
+        "files": [
+            {
+                "path": nested["path"],
+                "version": nested["version"],
+                "size": 3,
+                "last_modified": nested["last_modified"],
+            },
+            {
+                "path": notes["path"],
+                "version": notes["version"],
+                "size": 5,
+                "last_modified": notes["last_modified"],
+            },
+        ],
+    }
+
+
+def test_manifest_needs_view_access_and_a_project_root(files):
+    with pytest.raises(ForbiddenError):
+        files.manifest(STRANGER, ROOT)
+    with pytest.raises(BadRequestError):
+        files.manifest(EDITOR, f"{ROOT}/notes.txt")

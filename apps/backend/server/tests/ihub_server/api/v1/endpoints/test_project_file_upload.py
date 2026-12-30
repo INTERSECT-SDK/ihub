@@ -10,6 +10,7 @@ import ihub_server.api.v1.endpoints.contents as contents_endpoint
 from ihub_server.api.deps import (
     Principal,
     get_content_service,
+    get_jupyterhub_service,
     get_project_service,
 )
 from ihub_server.services.errors import ForbiddenError, NotFoundError, UpstreamServiceError
@@ -589,10 +590,17 @@ def test_base64_upload_denies_unauthorized_callers(
     assert content_service.save_calls == []
 
 
+class RejectingHub:
+    async def get_token_owner(self, _token):
+        return None
+
+
 def test_base64_upload_requires_authenticated_principal(client, app):
     content_service = UploadContentService()
     configure_upload_dependencies(app, content_service, EditableProjectService())
     app.dependency_overrides.pop(contents_endpoint.get_upload_user)
+    # Without a session the Jupyter token is checked with the Hub, which rejects it.
+    app.dependency_overrides[get_jupyterhub_service] = RejectingHub
     try:
         response = client.put(SAVE_URL, params=PARAMS, headers=HEADERS, json=upload_payload())
     finally:

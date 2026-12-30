@@ -169,3 +169,107 @@ def test_jupyter_user_must_still_match_the_signed_in_user(client, as_user):
     response = client.get(f"{CONTENTS}/read/{ROOT}/notes.txt", params={"jupyter_user": VIEWER})
 
     assert response.status_code == 403
+
+
+def save_text(client, params, path, text, headers=None):
+    return client.put(
+        f"{CONTENTS}/save/{path}",
+        params=params,
+        json={"type": "file", "format": "text", "content": text},
+        headers=headers or {},
+    )
+
+
+def test_conditional_saves_refuse_stale_versions_with_412(client, as_user):
+    params = as_user(EDITOR)
+    path = f"{ROOT}/notes.txt"
+    created = save_text(client, params, path, "one", {"If-None-Match": "*"})
+    version = created.json()["version"]
+
+    recreated = save_text(client, params, path, "again", {"If-None-Match": "*"})
+    replaced = save_text(client, params, path, "two", {"If-Match": version})
+    stale = save_text(client, params, path, "three", {"If-Match": version})
+
+    assert created.status_code == 200
+    assert recreated.status_code == 412
+    assert replaced.status_code == 200
+    assert stale.status_code == 412
+    read = client.get(f"{CONTENTS}/read/{ROOT}/notes.txt", params=params)
+    assert (read.json()["content"], read.json()["version"]) == ("two", replaced.json()["version"])
+
+
+def test_manifest_lists_project_files_with_versions(client, as_user):
+    params = as_user(EDITOR)
+    saved = save_text(client, params, f"{ROOT}/data/notes.txt", "hello").json()
+
+    response = client.get(f"{CONTENTS}/manifest/{ROOT}")
+
+    assert response.status_code == 200
+    assert response.json()["files"] == [
+        {
+            "path": f"{ROOT}/data/notes.txt",
+            "version": saved["version"],
+            "size": 5,
+            "last_modified": saved["last_modified"],
+        }
+    ]
+
+
+class FakeHub:
+    """JupyterHub that knows one notebook-pod token, owned by the editor."""
+
+    async def get_token_owner(self, token):
+        return EDITOR if token == "pod-token" else None
+
+
+@pytest.fixture
+def hub_token(app, as_user):
+    """Signed out (no session) with a JupyterHub that can identify pod tokens."""
+    as_user(EDITOR)
+    app.dependency_overrides.pop(get_principal)
+    app.dependency_overrides[contents_endpoint.get_upload_user] = lambda: None
+    app.dependency_overrides[get_jupyterhub_service] = FakeHub
+    return {"jupyter_user": EDITOR}
+
+
+@pytest.mark.parametrize("scheme", ["token", "Bearer"])
+def test_sync_routes_accept_a_jupyterhub_token_without_a_session(client, hub_token, scheme):
+    headers = {"Authorization": f"{scheme} pod-token"}
+    path = f"{ROOT}/notes.txt"
+
+    saved = save_text(client, hub_token, path, "hello", headers)
+    read = client.get(f"{CONTENTS}/read/{path}", params=hub_token, headers=headers)
+    manifest = client.get(f"{CONTENTS}/manifest/{ROOT}", headers=headers)
+    deleted = client.delete(f"{CONTENTS}/delete/{path}", params=hub_token, headers=headers)
+
+    assert saved.status_code == 200
+    assert read.json()["content"] == "hello"
+    assert [entry["path"] for entry in manifest.json()["files"]] == [path]
+    assert deleted.status_code == 200
+
+
+def test_sync_routes_refuse_missing_or_unknown_tokens(client, hub_token):
+    unknown = client.get(
+        f"{CONTENTS}/manifest/{ROOT}", headers={"Authorization": "token not-a-pod-token"}
+    )
+    missing = client.get(f"{CONTENTS}/manifest/{ROOT}")
+
+    assert unknown.status_code == 401
+    assert missing.status_code == 401
+
+
+def test_other_contents_routes_do_not_accept_a_jupyterhub_token(client, hub_token):
+    headers = {"Authorization": "token pod-token"}
+
+    download = client.get(
+        f"{CONTENTS}/download/{ROOT}/notes.txt", params=hub_token, headers=headers
+    )
+    rename = client.patch(
+        f"{CONTENTS}/rename/{ROOT}/notes.txt",
+        params=hub_token,
+        headers=headers,
+        json={"path": f"{ROOT}/renamed.txt"},
+    )
+
+    assert download.status_code == 401
+    assert rename.status_code == 401

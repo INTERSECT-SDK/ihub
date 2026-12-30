@@ -779,3 +779,44 @@ def test_retire_user_access_rejects_invalid_user_response(monkeypatch):
 
     with pytest.raises(ServiceError, match="invalid user record"):
         asyncio.run(JupyterHubService().retire_user_access("guest@ihub.local"))
+
+
+def _hub_answering(monkeypatch, status_code: int, payload: object, seen: list[httpx.Request]):
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(status_code, json=payload)
+
+    monkeypatch.setenv("JH_HOST", "http://hub/ijupyterhub/")
+    monkeypatch.setattr(
+        jupyterhub_module.httpx,
+        "AsyncClient",
+        lambda *_a, **_k: REAL_ASYNC_CLIENT(transport=httpx.MockTransport(handler)),
+    )
+
+
+def test_get_token_owner_asks_the_hub_who_owns_the_token(monkeypatch):
+    seen: list[httpx.Request] = []
+    _hub_answering(monkeypatch, 200, {"name": "Dev.User@example.com", "kind": "user"}, seen)
+
+    owner = asyncio.run(JupyterHubService().get_token_owner("pod-token"))
+
+    assert owner == "Dev.User@example.com"
+    assert str(seen[0].url) == "http://hub/ijupyterhub/hub/api/user"
+    assert seen[0].headers["Authorization"] == "token pod-token"
+
+
+@pytest.mark.parametrize(
+    ("status_code", "payload"),
+    [(401, {}), (403, {}), (200, {"name": "a-service", "kind": "service"})],
+)
+def test_get_token_owner_is_none_for_rejected_or_non_user_tokens(monkeypatch, status_code, payload):
+    _hub_answering(monkeypatch, status_code, payload, [])
+
+    assert asyncio.run(JupyterHubService().get_token_owner("pod-token")) is None
+
+
+def test_get_token_owner_reports_hub_failures(monkeypatch):
+    _hub_answering(monkeypatch, 500, {}, [])
+
+    with pytest.raises(ServiceError):
+        asyncio.run(JupyterHubService().get_token_owner("pod-token"))
