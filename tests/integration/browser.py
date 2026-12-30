@@ -68,12 +68,14 @@ class Browser:
             headers={"Content-Type": "application/json", **(headers or {})},
         )
 
-    def put_json(self, path_or_url: str, payload: object) -> Response:
+    def put_json(
+        self, path_or_url: str, payload: object, *, headers: dict[str, str] | None = None
+    ) -> Response:
         return self._send(
             "PUT",
             path_or_url,
             body=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **(headers or {})},
         )
 
     def _send(

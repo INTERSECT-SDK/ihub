@@ -4,11 +4,13 @@ import base64
 import binascii
 import os
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, cast
+from dataclasses import dataclass
+from functools import partial
+from typing import TYPE_CHECKING, Annotated, Any, cast
 from urllib.parse import quote, unquote, urljoin, urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Security
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Security
 from fastapi.security import HTTPBearer
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
@@ -26,12 +28,13 @@ from ihub_server.api.deps import (
     get_project_upload_dependencies,
 )
 from ihub_server.core.environment import settings
-from ihub_server.db import get_user
+from ihub_server.db import get_user, validate_user_session
 from ihub_server.services.errors import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
+    PreconditionFailedError,
     ServiceError,
     UnauthorizedError,
     UpstreamServiceError,
@@ -75,6 +78,72 @@ async def get_upload_user(request: Request) -> dict[str, Any] | None:
 
 
 upload_user_dep = Depends(get_upload_user)
+
+
+async def get_sync_principal(
+    request: Request,
+    user: dict[str, Any] | None = upload_user_dep,
+    jupyterhub_service: "JupyterHubService" = jupyterhub_service_dep,
+) -> Principal:
+    """Resolve the caller of a sync route: the session user, else a JupyterHub token's owner.
+
+    Notebook pods sync project files with their ``JUPYTERHUB_API_TOKEN``, so only
+    the routes sync needs (read, save, delete, manifest) accept that token; other
+    iHub APIs still require a session.
+    """
+    if validate_user_session(user) is not None:
+        return get_principal(user)
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() not in {"token", "bearer"} or not token.strip():
+        raise HTTPException(status_code=401, detail="Authentication required")
+    try:
+        owner = await jupyterhub_service.get_token_owner(token.strip())
+    except ServiceError as exc:
+        raise HTTPException(
+            status_code=502, detail="Could not verify the JupyterHub token."
+        ) from exc
+    if owner is None:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    email = owner.strip().lower()
+    return Principal(subject_id=f"jupyterhub:{email}", email=email)
+
+
+SyncPrincipalDep = Annotated[Principal, Depends(get_sync_principal)]
+
+
+@dataclass(frozen=True)
+class SavePreconditions:
+    """When a save may replace a file.
+
+    ``overwrite`` lets an upload replace an existing file. The conditional
+    headers are for sync: replace only the ``if_match`` version, or only create.
+    """
+
+    overwrite: bool = False
+    if_match: str | None = None
+    create_only: bool = False
+
+    @property
+    def requested(self) -> bool:
+        return self.if_match is not None or self.create_only
+
+
+def get_save_preconditions(
+    overwrite: bool = False,
+    if_match: Annotated[str | None, Header()] = None,
+    if_none_match: Annotated[str | None, Header()] = None,
+) -> SavePreconditions:
+    """Parse ``If-Match: <version>`` and ``If-None-Match: *`` (the only form supported)."""
+    if if_none_match not in (None, "*"):
+        raise HTTPException(status_code=400, detail="If-None-Match only supports '*'.")
+    return SavePreconditions(
+        overwrite=overwrite,
+        if_match=if_match.strip('"') if if_match else None,
+        create_only=if_none_match == "*",
+    )
+
+
+SavePreconditionsDep = Annotated[SavePreconditions, Depends(get_save_preconditions)]
 
 
 @router.get(
@@ -162,7 +231,7 @@ async def read_content(
     req: Request,
     path: str,
     jupyter_user: str,
-    principal: PrincipalDep,
+    principal: SyncPrincipalDep,
     project_files: ProjectFileServiceDep,
     content_service: "ContentService" = content_service_dep,
     jupyterhub_service: "JupyterHubService" = jupyterhub_service_dep,
@@ -213,16 +282,19 @@ async def save_content(
     req: Request,
     path: str,
     jupyter_user: str,
-    user: dict[str, Any] | None = upload_user_dep,
-    overwrite: bool = False,
+    principal: SyncPrincipalDep,
+    preconditions: SavePreconditionsDep,
     jupyter_server_url: str | None = None,
     content: dict = content_body,
     content_service: "ContentService" = content_service_dep,
     jupyterhub_service: "JupyterHubService" = jupyterhub_service_dep,
     upload_dependencies: ProjectUploadDependencies = project_upload_dependencies_dep,
 ):
-    """Save a Jupyter-compatible contents payload to the user server."""
-    principal = get_principal(user)
+    """Save a Jupyter-compatible contents payload to the user server.
+
+    Sync clients send ``If-Match: <version>`` to replace only the version they
+    started from, or ``If-None-Match: *`` to only create; a mismatch is 412.
+    """
     save_jupyter_user = _require_own_jupyter_user(jupyter_user, principal)
     is_base64_upload = content.get("format") == "base64"
     if is_base64_upload:
@@ -238,11 +310,22 @@ async def save_content(
     if project_files is not None:
         try:
             async with upload_dependencies.lock_manager.lock(PROJECT_STORE_LOCK_SCOPE, "", path):
-                if is_base64_upload and not overwrite:
+                if is_base64_upload and not preconditions.overwrite:
                     await _require_new_project_file(project_files, principal.email, path)
-                return await run_in_threadpool(project_files.save, principal.email, path, content)
+                return await run_in_threadpool(
+                    partial(
+                        project_files.save,
+                        principal.email,
+                        path,
+                        content,
+                        if_match=preconditions.if_match,
+                        create_only=preconditions.create_only,
+                    )
+                )
         except ServiceError as exc:
             raise _http_exception(exc) from exc
+    if preconditions.requested:
+        raise HTTPException(status_code=400, detail="Conditional saves need the S3 project store.")
 
     jupyter_token = await _jupyter_token(
         req,
@@ -257,7 +340,7 @@ async def save_content(
                 save_jupyter_user,
                 path,
             ):
-                if not overwrite:
+                if not preconditions.overwrite:
                     try:
                         await content_service.read_content(
                             base_url,
@@ -348,6 +431,26 @@ async def rename_content(
         raise _http_exception(exc) from exc
 
 
+@router.get(
+    "/manifest/{path:path}",
+    tags=["Contents"],
+    description="List every file in a project with its version, for sync clients.",
+    response_description="Project file manifest.",
+)
+async def get_manifest(
+    path: str,
+    principal: SyncPrincipalDep,
+    project_files: ProjectFileServiceDep,
+):
+    """Return every project file's path, version, size and modified time (S3 store only)."""
+    if project_files is None:
+        raise HTTPException(status_code=404, detail="The manifest needs the S3 project store.")
+    try:
+        return await run_in_threadpool(project_files.manifest, principal.email, path)
+    except ServiceError as exc:
+        raise _http_exception(exc) from exc
+
+
 @router.delete(
     "/delete/{path:path}",
     tags=["Contents"],
@@ -358,7 +461,7 @@ async def delete_content(
     req: Request,
     path: str,
     jupyter_user: str,
-    principal: PrincipalDep,
+    principal: SyncPrincipalDep,
     project_files: ProjectFileServiceDep,
     jupyter_server_url: str | None = None,
     content_service: "ContentService" = content_service_dep,
@@ -697,6 +800,8 @@ def _http_exception(exc: ServiceError) -> HTTPException:
         status_code = 404
     elif isinstance(exc, ConflictError):
         status_code = 409
+    elif isinstance(exc, PreconditionFailedError):
+        status_code = 412
     elif isinstance(exc, UpstreamServiceError):
         status_code = exc.status_code
 

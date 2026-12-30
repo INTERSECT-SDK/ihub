@@ -20,6 +20,7 @@ from ihub_server.services.errors import (
     ConflictError,
     ForbiddenError,
     NotFoundError,
+    PreconditionFailedError,
 )
 from ihub_server.services.project_store import S3ProjectStore, StoredFile, check_relative_path
 
@@ -59,11 +60,53 @@ class ProjectFileService:
         project_id, relative_path = self._authorize(user_email, path, edit=False)
         return self._store.read_file(project_id, relative_path), _mimetype(relative_path)
 
-    def save(self, user_email: str, path: str, model: dict[str, Any]) -> dict[str, Any]:
-        """Create or replace a file from a Jupyter contents model."""
+    def save(
+        self,
+        user_email: str,
+        path: str,
+        model: dict[str, Any],
+        *,
+        if_match: str | None = None,
+        create_only: bool = False,
+    ) -> dict[str, Any]:
+        """Create or replace a file from a Jupyter contents model.
+
+        ``if_match`` only replaces the file at that version and ``create_only``
+        only creates a new file; otherwise PreconditionFailedError is raised.
+        Callers serialize saves to a path so the check and write are atomic.
+        """
         project_id, relative_path = self._authorize(user_email, path, edit=True)
+        if if_match is not None or create_only:
+            current = self._version(project_id, relative_path)
+            if (create_only and current is not None) or (
+                if_match is not None and current != if_match
+            ):
+                msg = "The file changed since the version this save is based on."
+                raise PreconditionFailedError(msg)
         self._store.write_file(project_id, relative_path, _model_bytes(model))
         return _file_model(path, self._store.stat_file(project_id, relative_path), writable=True)
+
+    def manifest(self, user_email: str, path: str) -> dict[str, Any]:
+        """List every file in the project at ``path`` with its version, for sync clients."""
+        project_id, relative_path = _parse_path(path)
+        if relative_path:
+            msg = "Path must be a project root: projects/{project_uuid}."
+            raise BadRequestError(msg)
+        user_id = self._permissions.resolve_user_by_email(user_email)
+        self._permissions.require_access(project_id, user_id)
+        root = path.rstrip("/")
+        return {
+            "path": root,
+            "files": [
+                {
+                    "path": f"{root}/{stored.path}",
+                    "version": stored.version,
+                    "size": stored.size,
+                    "last_modified": stored.last_modified,
+                }
+                for stored in self._store.list_files(project_id)
+            ],
+        }
 
     def rename(self, user_email: str, path: str, new_path: str) -> dict[str, Any]:
         """Move a file within its project, refusing to overwrite an existing file."""
@@ -111,11 +154,14 @@ class ProjectFileService:
         return True
 
     def _exists(self, project_id: UUID, relative_path: str) -> bool:
+        return self._version(project_id, relative_path) is not None
+
+    def _version(self, project_id: UUID, relative_path: str) -> str | None:
+        """Return the stored file's version, or None when it does not exist."""
         try:
-            self._store.stat_file(project_id, relative_path)
+            return self._store.stat_file(project_id, relative_path).version
         except NotFoundError:
-            return False
-        return True
+            return None
 
 
 def _parse_path(path: str) -> tuple[UUID, str]:
@@ -144,7 +190,9 @@ def _file_model(
     """Build a Jupyter contents file model; ``data=None`` leaves content out."""
     is_notebook = path.endswith(".ipynb")
     model = _base_model(path, "notebook" if is_notebook else "file", stored.last_modified)
-    model.update(writable=writable, size=stored.size, mimetype=_mimetype(path))
+    model.update(
+        writable=writable, size=stored.size, mimetype=_mimetype(path), version=stored.version
+    )
     if data is None:
         return model
     if is_notebook:

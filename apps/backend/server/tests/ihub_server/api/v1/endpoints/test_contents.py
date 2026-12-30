@@ -1287,3 +1287,29 @@ def test_user_scoped_contents_routes_reject_other_users_server(client, app, meth
 
     assert response.status_code == 403
     assert response.json() == {"detail": "Jupyter user must match authenticated user."}
+
+
+class NoJupyterSave:
+    def __getattr__(self, name):
+        pytest.fail(f"a refused conditional save must not reach Jupyter ({name})")
+
+
+@pytest.mark.parametrize("header", [{"If-Match": "abc"}, {"If-None-Match": "*"}])
+def test_conditional_saves_are_refused_without_the_s3_store(client, app, header):
+    app.dependency_overrides[get_content_service] = NoJupyterSave
+    app.dependency_overrides[get_jupyterhub_service] = NoJupyterSave
+
+    response = client.put(
+        f"/api/v1/contents/save/projects/{PROJECT_ID}/notes.txt",
+        params={"jupyter_user": "user@example.com"},
+        json={"type": "file", "format": "text", "content": "hello"},
+        headers=header,
+    )
+
+    assert response.status_code == 400
+
+
+def test_manifest_needs_the_s3_store(client):
+    response = client.get(f"/api/v1/contents/manifest/projects/{PROJECT_ID}")
+
+    assert response.status_code == 404

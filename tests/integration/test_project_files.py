@@ -40,3 +40,32 @@ def test_hub_reads_a_saved_project_file(authenticated_browser: Browser) -> None:
     assert [(item["name"], item["type"]) for item in json.loads(project_root.text)["content"]] == [
         ("nested folder", "directory")
     ]
+
+
+def test_sync_saves_follow_versions_and_the_manifest_lists_them(
+    authenticated_browser: Browser,
+) -> None:
+    project = authenticated_browser.post_json("/api/v1/projects/", {"name": "IT sync"})
+    root = f"projects/{json.loads(project.text)['id']}"
+    path = f"{root}/notes.txt"
+
+    def save(text: str, headers: dict[str, str]):
+        return authenticated_browser.put_json(
+            contents_url("save", path),
+            {"type": "file", "format": "text", "content": text},
+            headers=headers,
+        )
+
+    created = save("one", {"If-None-Match": "*"})
+    version = json.loads(created.text)["version"]
+    replaced = save("two", {"If-Match": version})
+    stale = save("three", {"If-Match": version})
+    manifest = authenticated_browser.get(f"/api/v1/contents/manifest/{root}")
+
+    assert created.status == 200, created.text
+    assert replaced.status == 200, replaced.text
+    assert stale.status == 412, stale.text
+    assert manifest.status == 200, manifest.text
+    assert [(entry["path"], entry["version"]) for entry in json.loads(manifest.text)["files"]] == [
+        (path, json.loads(replaced.text)["version"])
+    ]

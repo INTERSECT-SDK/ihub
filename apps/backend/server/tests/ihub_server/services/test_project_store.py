@@ -60,6 +60,18 @@ def test_stat_and_list_report_size_and_modified_time(store):
         store.stat_file(project_id, "missing.txt")
 
 
+def test_versions_follow_file_content_and_agree_between_stat_and_list(store):
+    project_id = uuid4()
+    store.write_file(project_id, "notes.txt", b"one")
+    first = store.stat_file(project_id, "notes.txt").version
+    store.write_file(project_id, "notes.txt", b"two")
+    second = store.stat_file(project_id, "notes.txt")
+
+    assert first
+    assert second.version != first
+    assert [stored.version for stored in store.list_files(project_id)] == [second.version]
+
+
 def test_projects_do_not_see_each_others_files(store):
     project_id, other_project_id = uuid4(), uuid4()
     store.write_file(other_project_id, "secret.txt", b"other")
