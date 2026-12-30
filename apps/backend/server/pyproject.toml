@@ -76,6 +76,7 @@ test = "pytest"
 test-coverage = "pytest --cov=ihub_server --cov-report=term --cov-report=json:coverage.json"
 coverage-services = "python -m ihub_server.tools.service_coverage --coverage-file coverage.json --threshold 90"
 retire-guest-jupyter-access = "python -m ihub_server.tools.retire_guest_jupyter_access"
+migrate-project-files = "python -m ihub_server.tools.migrate_project_files"
 
 [tool.pdm.scripts.dev]
 env_file = ".env"
