@@ -273,3 +273,35 @@ def test_other_contents_routes_do_not_accept_a_jupyterhub_token(client, hub_toke
 
     assert download.status_code == 401
     assert rename.status_code == 401
+
+
+def upload_png(client, params, headers=None, data=b"\x89PNG"):
+    return client.put(
+        f"{CONTENTS}/save/{ROOT}/plot.png",
+        params={**params, "overwrite": "true"},
+        json={"type": "file", "format": "base64", "content": base64.b64encode(data).decode()},
+        headers=headers or {},
+    )
+
+
+def test_sync_uploads_may_save_any_file_type(client, hub_token):
+    response = upload_png(client, hub_token, {"Authorization": "token pod-token"})
+
+    assert response.status_code == 200
+    assert response.json()["path"] == f"{ROOT}/plot.png"
+
+
+def test_browser_uploads_keep_the_file_type_allowlist(client, as_user):
+    response = upload_png(client, as_user(EDITOR))
+
+    assert response.status_code == 400
+    assert "Unsupported file extension" in response.json()["detail"]
+
+
+def test_sync_uploads_keep_the_size_limit(client, hub_token, monkeypatch):
+    monkeypatch.setattr(contents_endpoint, "PROJECT_FILE_UPLOAD_MAX_BYTES", 2)
+
+    response = upload_png(client, hub_token, {"Authorization": "token pod-token"})
+
+    assert response.status_code == 400
+    assert "size limit" in response.json()["detail"]

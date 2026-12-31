@@ -6,7 +6,7 @@
 #     -f docker-compose.ghcr.yml -f docker-compose.ghcr.build.yml \
 #     up --build --detach --wait
 #
-# Keep the ihub-services project name so DockerSpawner finds the shared volumes.
+# Keep the ihub-services project name so volume names (and their data) stay the same.
 #
 # The notebook image is not a Compose service (DockerSpawner starts it per
 # user), so build it separately under the same tag:

@@ -27,6 +27,8 @@ _REQUIRED_SETTINGS = {
     "AUTH_MODE": "oauth",
     "ENVIRONMENT": "development",
     "ALEMBIC_RUN_MIGRATIONS": "false",
+    # Tests opt in to the S3 store (moto) where they need it.
+    "PROJECT_STORE": "jupyter",
 }
 
 for _key, _value in _REQUIRED_SETTINGS.items():

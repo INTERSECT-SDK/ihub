@@ -1,6 +1,7 @@
 import {
   Anchor,
   ActionIcon,
+  Badge,
   Box,
   Breadcrumbs,
   Button,
@@ -114,6 +115,7 @@ import {
 } from './project-file-sort.ts'
 import ActiveCampaignIndicator from '../ActiveCampaignIndicator/ActiveCampaignIndicator.tsx'
 import { isCampaignFile } from './project-file-active-campaigns.ts'
+import { isSyncConflictCopy } from './project-file-conflict.ts'
 
 /**
  * Requests a project-directory listing through the iHub contents API.
@@ -1551,6 +1553,13 @@ function ProjectFileNavItem({
                 {getProjectFileDisplayName(item)}
               </Text>
             </Tooltip>
+            {!isFolder && isSyncConflictCopy(item.name) && (
+              <Tooltip label='Notebook sync kept this copy because the file changed in two places. Compare it with the original, then delete it.'>
+                <Badge color='orange' size='xs' variant='light'>
+                  Conflict
+                </Badge>
+              </Tooltip>
+            )}
             {isCampaignActive && <ActiveCampaignIndicator />}
           </>
         )}

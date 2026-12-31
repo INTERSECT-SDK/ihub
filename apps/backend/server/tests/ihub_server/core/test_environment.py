@@ -263,14 +263,23 @@ _PROJECT_STORE_S3_ENV = {
 }
 
 
-def test_project_store_defaults_to_jupyter_without_s3_settings(monkeypatch):
-    for name in ("PROJECT_STORE", *_PROJECT_STORE_S3_ENV):
-        monkeypatch.delenv(name, raising=False)
+def test_project_store_defaults_to_s3(monkeypatch):
+    monkeypatch.delenv("PROJECT_STORE", raising=False)
+    for name, value in _PROJECT_STORE_S3_ENV.items():
+        monkeypatch.setenv(name, value)
 
     settings = Settings(_env_file=None)
 
-    assert settings.PROJECT_STORE == "jupyter"
+    assert settings.PROJECT_STORE == "s3"
     assert settings.PROJECT_STORE_S3_BUCKET == "ihub-projects"
+
+
+def test_jupyter_project_store_needs_no_s3_settings(monkeypatch):
+    monkeypatch.setenv("PROJECT_STORE", "jupyter")
+    for name in _PROJECT_STORE_S3_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    assert Settings(_env_file=None).PROJECT_STORE == "jupyter"
 
 
 def test_s3_project_store_requires_connection_settings(monkeypatch):

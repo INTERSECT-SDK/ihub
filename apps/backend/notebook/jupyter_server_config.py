@@ -75,6 +75,8 @@ c.IdentityProvider.cookie_options = {
 
 c.ServerApp.jpserver_extensions = {
     'jupyterlab': False,
+    # Periodic two-way project sync (see ihub_sync); idle unless IHUB_API_URL is set.
+    'ihub_sync': True,
 }
 
 
@@ -104,5 +106,5 @@ c.ZMQChannelsWebsocketConnection.kernel_ws_protocol = None  # None or ''
 # Project sync
 #################
 
-# Downloads a notebook's project from iHub before its kernel starts (see ihub_sync).
+# Syncs a notebook's project with iHub before its kernel starts (see ihub_sync).
 c.ServerApp.session_manager_class = 'ihub_sync.SyncingSessionManager'

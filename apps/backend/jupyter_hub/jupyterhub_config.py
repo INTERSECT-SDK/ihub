@@ -90,20 +90,9 @@ if spawner == "docker":
 
 
     # Mount the real user's Docker volume on the host to the notebook user's
-    # notebook directory in the container
-    c.DockerSpawner.volumes = {
-        "jupyterhub-user-{username}": notebook_dir,
-        "ihub-services_ihub_projects": notebook_dir + "/projects",
-    }
-
-    expected_projects_mount = notebook_dir + "/projects"
-    configured_projects_mount = c.DockerSpawner.volumes.get("ihub-services_ihub_projects")
-    if configured_projects_mount != expected_projects_mount:
-        raise RuntimeError(
-            "Invalid shared projects mount. "
-            "Expected 'ihub-services_ihub_projects' to mount at "
-            f"'{expected_projects_mount}', but found '{configured_projects_mount}'."
-        )
+    # notebook directory in the container. Project files are synced into it
+    # from the iHub API by the notebook image (IHUB_API_URL).
+    c.DockerSpawner.volumes = {"jupyterhub-user-{username}": notebook_dir}
 
     # Remove containers once they are stopped
     c.DockerSpawner.remove = True
