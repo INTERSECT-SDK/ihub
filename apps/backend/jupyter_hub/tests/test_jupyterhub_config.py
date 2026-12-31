@@ -55,6 +55,10 @@ class SpawnerConfigTests(unittest.TestCase):
             config.DockerSpawner.volumes["ihub-services_ihub_projects"],
             "/home/{username}/projects",
         )
+        # The notebook image ships its server config; no shared config volume.
+        self.assertNotIn(
+            "ihub-services_ihub_jupyter_single_user_config", config.DockerSpawner.volumes
+        )
 
     def test_kubernetes_spawner_needs_no_docker_settings(self) -> None:
         config = load_config(KUBERNETES_ENV)
@@ -78,26 +82,28 @@ class SpawnerConfigTests(unittest.TestCase):
         )
         self.assertEqual(spawner.volume_mounts, [{"name": "home", "mountPath": "/home/jovyan"}])
 
-    def test_kubernetes_storage_and_single_user_config_from_env(self) -> None:
+    def test_kubernetes_storage_from_env(self) -> None:
         spawner = load_config(
             {
                 **KUBERNETES_ENV,
                 "KUBESPAWNER_STORAGE_CLASS": "cinder-csi",
                 "KUBESPAWNER_STORAGE_CAPACITY": "20Gi",
-                "KUBESPAWNER_SINGLE_USER_CONFIG_MAP": "ihub-single-user-config",
             }
         ).KubeSpawner
 
         self.assertEqual(spawner.storage_class, "cinder-csi")
         self.assertEqual(spawner.storage_capacity, "20Gi")
-        self.assertIn(
-            {"name": "single-user-config", "configMap": {"name": "ihub-single-user-config"}},
-            spawner.volumes,
-        )
-        self.assertIn(
-            {"name": "single-user-config", "mountPath": "/etc/jupyter", "readOnly": True},
-            spawner.volume_mounts,
-        )
+
+    def test_notebook_servers_get_the_sync_api_url_when_set(self) -> None:
+        for env in (DOCKER_ENV, KUBERNETES_ENV):
+            with self.subTest(spawner=env.get("JUPYTERHUB_SPAWNER", "docker")):
+                synced = load_config({**env, "IHUB_API_URL": "http://ihub-server:8000"})
+                unsynced = load_config(env)
+
+                self.assertEqual(
+                    synced.Spawner.environment["IHUB_API_URL"], "http://ihub-server:8000"
+                )
+                self.assertNotIn("IHUB_API_URL", unsynced.Spawner.environment)
 
     def test_unknown_spawner_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "JUPYTERHUB_SPAWNER.*swarm"):

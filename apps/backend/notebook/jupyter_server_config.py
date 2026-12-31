@@ -99,3 +99,10 @@ c.ZMQChannelsWebsocketConnection.kernel_ws_protocol = None  # None or ''
 # JupyterLab
 #################
 
+
+#################
+# Project sync
+#################
+
+# Downloads a notebook's project from iHub before its kernel starts (see ihub_sync).
+c.ServerApp.session_manager_class = 'ihub_sync.SyncingSessionManager'

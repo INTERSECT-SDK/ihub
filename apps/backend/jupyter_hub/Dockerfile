@@ -23,10 +23,10 @@ RUN for attempt in 1 2 3; do \
     exit "$status"
 
 # Bake the configuration into the image so published images run without a
-# source checkout. Compose files may still bind-mount over these paths to
-# iterate on configuration locally.
+# source checkout. Compose files may still bind-mount over this path to
+# iterate on configuration locally. Notebook servers get their own config from
+# the ihub-notebook image.
 COPY ./jupyterhub_config.py /srv/jupyterhub/jupyterhub_config.py
-COPY ./jupyter_server_config.py /single_user_config/jupyter_server_config.py
 
 # Run as a fixed numeric non-root user so Kubernetes runAsNonRoot can verify it.
 # /data holds the hub database and cookie secret. Docker named volumes can copy

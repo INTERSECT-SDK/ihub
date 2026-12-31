@@ -186,11 +186,9 @@ services:
       # DockerSpawner launches one notebook container per user on the host.
       - /var/run/docker.sock:/var/run/docker.sock:rw
       - ihub_jupyter_data:/data
-      # Seeded from the image on first start, then mounted into user servers.
-      - ihub_jupyter_single_user_config:/single_user_config
     environment:
       DOCKER_NETWORK_NAME: ihub_internal_network
-      DOCKER_NOTEBOOK_IMAGE: ${DOCKER_NOTEBOOK_IMAGE:-quay.io/jupyterhub/singleuser:5.4.2}
+      DOCKER_NOTEBOOK_IMAGE: ${DOCKER_NOTEBOOK_IMAGE:-ghcr.io/intersect-sdk/ihub-notebook:${IHUB_VERSION:-latest}}
       DOCKER_NOTEBOOK_DIR: /home/jovyan/work
       JUPYTER_PUBLIC_URL: ${JUPYTER_PUBLIC_URL:-http://localhost:${IHUB_HTTP_PORT:-8080}/ijupyterhub}
       JUPYTER_VALIDATE_CERT: ${JUPYTER_VALIDATE_CERT:-False}
@@ -343,9 +341,7 @@ volumes:
   ihub_redis_data:
   ihub_rustfs_data:
   ihub_jupyter_data:
-  # Keep these names aligned with DockerSpawner's fixed volume mounts.
-  ihub_jupyter_single_user_config:
-    name: ihub-services_ihub_jupyter_single_user_config
   ihub_keycloak_data:
+  # Keep this name aligned with DockerSpawner's fixed volume mount.
   ihub_projects:
     name: ihub-services_ihub_projects

@@ -24,6 +24,7 @@ on:
       - "apps/backend/*/pyproject.toml"
       - "apps/backend/*/pdm.lock"
       - "apps/backend/jupyter_hub/**"
+      - "apps/backend/notebook/**"
   workflow_dispatch:
 
 concurrency:
@@ -72,6 +73,10 @@ jobs:
           - name: ihub-jupyterhub
             context: apps/backend/jupyter_hub
             dockerfile: apps/backend/jupyter_hub/Dockerfile
+            target: ""
+          - name: ihub-notebook
+            context: apps/backend/notebook
+            dockerfile: apps/backend/notebook/Dockerfile
             target: ""
           - name: ihub-mcp
             context: apps/backend/mcp_server
@@ -154,6 +159,7 @@ jobs:
           - ihub-docs
           - ihub-server
           - ihub-jupyterhub
+          - ihub-notebook
           - ihub-mcp
     steps:
       - name: Download digests

@@ -80,7 +80,7 @@ function NotebookComponent({
       try {
         const kernels = await getAvailableKernels()
         const filteredKernels = Object.values(kernels).filter((k) => {
-          return k.session?.name === notebookData.name
+          return k.session?.path === notebookData.path
         })
         if (filteredKernels.length > 0) {
           if (filteredKernels[0]) handleSelectKernel(filteredKernels[0])
@@ -225,7 +225,7 @@ function NotebookComponent({
     if (k.new_kernel) {
       // Create a KernelManager instance
       console.log('getting a new session for ', notebookData.name)
-      getNewSession(k.server, notebookData.name)
+      getNewSession(k.server, notebookData.name, notebookData.path)
         .then((session) => {
           console.log('new session', session)
           createConnectionToJupyterSession(session, k.server).then(

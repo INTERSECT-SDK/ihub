@@ -1,4 +1,13 @@
 services:
+  # Build-only: DockerSpawner starts each user's notebook server from this
+  # image. The container exits at once; the hub waits for the build.
+  ihub-notebook:
+    image: ihub-notebook:local
+    build: ./apps/backend/notebook
+    command: ["true"]
+    network_mode: none
+    restart: "no"
+
   projects-volume-init:
     container_name: ihub-projects-volume-init
     image: busybox:1.36
@@ -207,9 +216,9 @@ services:
       - "/var/run/docker.sock:/var/run/docker.sock:rw"
       # Bind Docker volume on host for JupyterHub database and cookie secrets
       - "ihub_jupyter_data:/data"
-      # Seeded from the image on first start, then mounted into user servers.
-      - "ihub_jupyter_single_user_config:/single_user_config"
     depends_on:
+      ihub-notebook:
+        condition: service_completed_successfully
       projects-volume-init:
         condition: service_completed_successfully
 
@@ -221,8 +230,7 @@ services:
       # All containers will join this network
       DOCKER_NETWORK_NAME: ihub_internal_network
       # JupyterHub will spawn this Notebook image for users
-      # DOCKER_NOTEBOOK_IMAGE: quay.io/jupyter/scipy-notebook:hub-5.4.2
-      DOCKER_NOTEBOOK_IMAGE: quay.io/jupyterhub/singleuser:5.4.2
+      DOCKER_NOTEBOOK_IMAGE: ihub-notebook:local
       # Notebook directory inside user image
       DOCKER_NOTEBOOK_DIR: /home/jovyan/work
       OAUTH_CLIENT_ID: ${CLIENT_ID}
@@ -316,13 +324,10 @@ volumes:
     driver: local
   ihub_jupyter_data:
     driver: local
-  # DockerSpawner mounts these by fixed host names. Keep the init job and
-  # spawned user containers on the same volumes regardless of project name.
-  ihub_jupyter_single_user_config:
-    name: ihub-services_ihub_jupyter_single_user_config
-    driver: local
   ihub_keycloak_data:
     driver: local
+  # DockerSpawner mounts this by its fixed host name. Keep the init job and
+  # spawned user containers on the same volume regardless of project name.
   ihub_projects:
     name: ihub-services_ihub_projects
     driver: local

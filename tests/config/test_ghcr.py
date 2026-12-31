@@ -421,9 +421,6 @@ class ComposePublicURLTests(unittest.TestCase):
     def test_spawner_shared_volumes_have_fixed_host_names(self) -> None:
         expected_names = {
             "ihub_projects": "ihub-services_ihub_projects",
-            "ihub_jupyter_single_user_config": (
-                "ihub-services_ihub_jupyter_single_user_config"
-            ),
         }
         with tempfile.TemporaryDirectory() as directory:
             for compose in COMPOSE_VARIANTS:
@@ -447,6 +444,27 @@ class ComposePublicURLTests(unittest.TestCase):
                     self.assertEqual(
                         config["volumes"][projects_mount["source"]]["name"],
                         expected_names["ihub_projects"],
+                    )
+
+    def test_notebook_servers_use_the_ihub_notebook_image(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            for compose in COMPOSE_VARIANTS:
+                with self.subTest(compose=compose):
+                    config = self.resolve_config(
+                        Path(directory), {}, example=True, compose=compose
+                    )
+                    hub = config["services"]["ihub-jupyterhub"]
+                    self.assertIn(
+                        "ihub-notebook",
+                        hub["environment"]["DOCKER_NOTEBOOK_IMAGE"],
+                    )
+                    # The image ships the server config; no shared config volume.
+                    self.assertNotIn(
+                        "ihub_jupyter_single_user_config", config["volumes"]
+                    )
+                    self.assertFalse(
+                        {"/single_user_config", "/srv/user-config"}
+                        & {volume["target"] for volume in hub["volumes"]}
                     )
 
     def test_published_healthcheck_only_falls_back_on_404(self) -> None:

@@ -8,6 +8,11 @@
 #
 # Keep the ihub-services project name so DockerSpawner finds the shared volumes.
 #
+# The notebook image is not a Compose service (DockerSpawner starts it per
+# user), so build it separately under the same tag:
+#
+#   docker build -t ghcr.io/intersect-sdk/ihub-notebook:local apps/backend/notebook
+#
 # Keep the contexts, Dockerfiles, and targets in sync with the build matrix in
 # .github/workflows/publish-images.yaml.
 

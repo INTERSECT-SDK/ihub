@@ -82,9 +82,17 @@ function toWebSocketBaseUrl(rawUrl: string): string {
   return parsed.toString().replace(/\/$/, '')
 }
 
+/**
+ * Starts a kernel session for a notebook.
+ *
+ * `notebook_path` is the notebook's server path (`projects/<id>/...`): the
+ * kernel starts in that folder, and the notebook image syncs the project
+ * there first, so relative paths in notebook code find project files.
+ */
 export async function getNewSession(
   jupyterServer: JupyterServerConfig,
   notebook_name: string,
+  notebook_path: string,
 ): Promise<JupyterSession> {
   // create a new jupyter kernel for session
   console.log('Requesting new Jupyter kernel...', jupyterServer)
@@ -93,7 +101,7 @@ export async function getNewSession(
   const data: NewSessionRequestBody = {
     kernel: { name: 'python3' },
     name: notebook_name,
-    path: notebook_name,
+    path: notebook_path,
     type: 'notebook', // Can be "notebook", "console", or "terminal"
   }
 

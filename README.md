@@ -219,6 +219,13 @@ OAuth redirect, callback, unauthorized-page, and Jupyter public/callback URLs
 follow `IHUB_HTTP_PORT` (default `8080`), including with a copied `.env.example`.
 The lightweight and dev-full stacks continue to publish port `8080`.
 
+Notebook servers start from `ghcr.io/intersect-sdk/ihub-notebook`, which
+ships the Jupyter server config and downloads a project's files from the iHub
+API before its kernel starts (when the hub sets `IHUB_API_URL`). Releases
+before 0.119.0 have no notebook image; with those, set
+`DOCKER_NOTEBOOK_IMAGE=quay.io/jupyterhub/singleuser:5.4.2`. The other
+Compose files build the image locally as `ihub-notebook:local`.
+
 For another hostname or an external proxy, set explicit `OAUTH_REDIRECT_URL`,
 `OAUTH_CALLBACK_URL`, `OAUTH_UNAUTHORIZED_REDIRECT_URL`, `JUPYTER_PUBLIC_URL`,
 and `JUPYTER_OAUTH_CALLBACK_URL` values. Shell values take precedence over
