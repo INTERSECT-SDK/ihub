@@ -47,7 +47,7 @@ if TYPE_CHECKING:
 
 SUPPORTED_UPLOAD_EXTENSIONS = (".icmp", ".ipynb", ".ichat", ".ivis", ".txt", ".json")
 # Subject prefix for principals authenticated by a notebook server's JupyterHub token.
-HUB_TOKEN_SUBJECT_PREFIX = "jupyterhub:"
+JUPYTERHUB_SUBJECT_PREFIX = "jupyterhub:"
 PROJECT_FILE_UPLOAD_MAX_BYTES = settings.PROJECT_FILE_UPLOAD_MAX_BYTES
 # Under PROJECT_STORE=s3 every user edits the same stored file, so upload and
 # rename locks are shared across users instead of scoped to one Jupyter server.
@@ -107,7 +107,7 @@ async def get_sync_principal(
     if owner is None:
         raise HTTPException(status_code=401, detail="Authentication required")
     email = owner.strip().lower()
-    return Principal(subject_id=f"{HUB_TOKEN_SUBJECT_PREFIX}{email}", email=email)
+    return Principal(subject_id=f"{JUPYTERHUB_SUBJECT_PREFIX}{email}", email=email)
 
 
 SyncPrincipalDep = Annotated[Principal, Depends(get_sync_principal)]
@@ -308,7 +308,7 @@ async def save_content(
             _validate_base64_upload(
                 path,
                 content,
-                any_extension=principal.subject_id.startswith(HUB_TOKEN_SUBJECT_PREFIX),
+                any_extension=principal.subject_id.startswith(JUPYTERHUB_SUBJECT_PREFIX),
             )
         except ServiceError as exc:
             raise _http_exception(exc) from exc
