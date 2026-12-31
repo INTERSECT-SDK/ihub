@@ -18,6 +18,10 @@ spec:
       labels:
         {{- include "ihub.selectorLabels" (list "postgresql" .) | nindent 8 }}
     spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       # The bitnami PostgreSQL image runs as 1001.
       securityContext:
         runAsNonRoot: true

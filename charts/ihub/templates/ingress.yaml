@@ -1,0 +1,67 @@
+{{- if .Values.ingress.enabled }}
+{{- /*
+Mirrors the locations in apps/backend/nginx/default.conf for ingress-nginx.
+Its rewrite annotation applies to a whole Ingress, so paths that strip their
+prefix get their own Ingress.
+*/}}
+{{- $host := regexReplaceAll "^https?://" .Values.publicUrl "" | splitList ":" | first }}
+{{- $rawBytes := .Values.server.projectFileUploadMaxBytes | int64 }}
+{{- /* The editor's save limit, the larger Nginx limit: JSON escaping can double a file. */}}
+{{- $bodyLimit := add (mul 2 $rawBytes) 1070 }}
+{{- $ingresses := list
+  (dict "suffix" "" "annotations" (dict
+      "nginx.ingress.kubernetes.io/proxy-read-timeout" "86400"
+      "nginx.ingress.kubernetes.io/proxy-send-timeout" "86400"
+      "nginx.ingress.kubernetes.io/proxy-body-size" (toString $bodyLimit))
+    "paths" (list
+      (dict "path" "/hub" "type" "Prefix" "component" "ui" "port" 3000)
+      (dict "path" "/ijupyterhub" "type" "Prefix" "component" "jupyterhub" "port" 8000)
+      (dict "path" "/api" "type" "Prefix" "component" "server" "port" 8000)
+      (dict "path" "/openapi.json" "type" "Exact" "component" "server" "port" 8000)
+      (dict "path" "/" "type" "Prefix" "component" "marketplace" "port" 3001)))
+  (dict "suffix" "-strip-prefix" "annotations" (dict
+      "nginx.ingress.kubernetes.io/use-regex" "true"
+      "nginx.ingress.kubernetes.io/rewrite-target" "/$2")
+    "paths" (list
+      (dict "path" "/docs(/|$)(.*)" "type" "ImplementationSpecific" "component" "docs" "port" 3002)
+      (dict "path" "/ihub_mcp(/|$)(.*)" "type" "ImplementationSpecific" "component" "mcp" "port" 8100)))
+  (dict "suffix" "-api-docs" "annotations" (dict
+      "nginx.ingress.kubernetes.io/use-regex" "true"
+      "nginx.ingress.kubernetes.io/rewrite-target" "/docs$1")
+    "paths" (list
+      (dict "path" "/api-docs(.*)" "type" "ImplementationSpecific" "component" "server" "port" 8000)))
+}}
+{{- range $ingress := $ingresses }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "ihub.fullname" $ }}{{ $ingress.suffix }}
+  labels:
+    {{- include "ihub.labels" (list "ingress" $) | nindent 4 }}
+  annotations:
+    {{- toYaml (merge (deepCopy $.Values.ingress.annotations) $ingress.annotations) | nindent 4 }}
+spec:
+  {{- with $.Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with $.Values.ingress.tlsSecretName }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ . }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          {{- range $path := $ingress.paths }}
+          - path: {{ $path.path }}
+            pathType: {{ $path.type }}
+            backend:
+              service:
+                name: {{ include "ihub.componentName" (list $path.component $) }}
+                port:
+                  number: {{ $path.port }}
+          {{- end }}
+{{- end }}
+{{- end }}

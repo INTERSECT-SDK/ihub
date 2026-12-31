@@ -56,6 +56,15 @@ def find(docs: list[dict], kind: str, component: str) -> dict:
     return matches[0]
 
 
+def routed_nginx_locations() -> set[str]:
+    """Production Nginx locations the chart routes, without trailing slashes."""
+    nginx = (ROOT / "apps" / "backend" / "nginx" / "default.conf").read_text()
+    locations = set(re.findall(r"^\s*location\s+(\S+)\s*\{", nginx, re.MULTILINE))
+    # Nested editor-save location shares the /api backend.
+    locations.discard("/api/v1/contents/save/")
+    return {location.rstrip("/") or "/" for location in locations - UNROUTED_NGINX_LOCATIONS}
+
+
 def container(workload: dict) -> dict:
     return workload["spec"]["template"]["spec"]["containers"][0]
 
@@ -109,6 +118,21 @@ class HelmChartTests(unittest.TestCase):
                 ("StatefulSet", "rustfs"),
             },
         )
+
+    def test_image_pull_secrets_apply_to_every_workload(self) -> None:
+        docs = render(DEV_VALUES, "imagePullSecrets[0].name=registry-auth")
+        workloads = [doc for doc in docs if doc["kind"] in {"Deployment", "StatefulSet"}]
+        for workload in workloads:
+            with self.subTest(workload=workload["metadata"]["name"]):
+                pod = workload["spec"]["template"]["spec"]
+                self.assertEqual(pod.get("imagePullSecrets"), [{"name": "registry-auth"}])
+
+    def test_release_named_after_the_chart_does_not_repeat_it(self) -> None:
+        result = helm("template", "ihub", str(CHART), "-f", str(DEV_VALUES))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = {doc["metadata"]["name"] for doc in yaml.safe_load_all(result.stdout) if doc}
+        self.assertIn("ihub-server", names)
+        self.assertNotIn("ihub-ihub-server", names)
 
     def test_server_and_hub_run_one_replica_replaced_on_upgrade(self) -> None:
         docs = render()
@@ -233,13 +257,7 @@ class HelmChartTests(unittest.TestCase):
             for rule in route["spec"]["rules"]
             for match in rule["matches"]
         }
-
-        nginx = (ROOT / "apps" / "backend" / "nginx" / "default.conf").read_text()
-        locations = set(re.findall(r"^\s*location\s+(\S+)\s*\{", nginx, re.MULTILINE))
-        # Nested editor-save location shares the /api backend.
-        locations.discard("/api/v1/contents/save/")
-        expected = {location.rstrip("/") or "/" for location in locations - UNROUTED_NGINX_LOCATIONS}
-        self.assertEqual(set(routed), expected)
+        self.assertEqual(set(routed), routed_nginx_locations())
 
         # Nginx strips these prefixes before proxying.
         for prefix, replacement in (("/docs", "/"), ("/ihub_mcp", "/"), ("/api-docs", "/docs")):
@@ -253,6 +271,39 @@ class HelmChartTests(unittest.TestCase):
 
     def test_http_route_is_off_by_default(self) -> None:
         self.assertFalse([doc for doc in render() if doc["kind"] == "HTTPRoute"])
+
+    def test_ingress_mirrors_the_production_nginx_locations(self) -> None:
+        docs = render(UMBRELLA_VALUES, "ingress.enabled=true", "ingress.className=nginx")
+        ingresses = [doc for doc in docs if doc["kind"] == "Ingress"]
+        # Path -> (annotations, backend service) across the Ingresses.
+        routed = {}
+        for ingress in ingresses:
+            self.assertEqual(ingress["spec"]["ingressClassName"], "nginx")
+            (rule,) = ingress["spec"]["rules"]
+            self.assertEqual(rule["host"], "ihub.example.com")
+            for path in rule["http"]["paths"]:
+                prefix = path["path"].split("(")[0]
+                routed[prefix] = (ingress["metadata"].get("annotations", {}), path["backend"]["service"])
+        self.assertEqual(set(routed), routed_nginx_locations())
+        self.assertEqual(routed["/api"][1], {"name": f"{RELEASE}-ihub-server", "port": {"number": 8000}})
+
+        # ingress-nginx strips these prefixes, like Nginx and the HTTPRoute.
+        for prefix, target in (("/docs", "/$2"), ("/ihub_mcp", "/$2"), ("/api-docs", "/docs$1")):
+            with self.subTest(prefix=prefix):
+                annotations = routed[prefix][0]
+                self.assertEqual(annotations["nginx.ingress.kubernetes.io/rewrite-target"], target)
+        # WebSockets and long-running requests, and the editor's save body
+        # limit (2 * upload limit + 1070 bytes), like the Compose Nginx.
+        for prefix in ("/api", "/ijupyterhub"):
+            with self.subTest(prefix=prefix):
+                annotations = routed[prefix][0]
+                self.assertEqual(annotations["nginx.ingress.kubernetes.io/proxy-read-timeout"], "86400")
+                self.assertEqual(annotations["nginx.ingress.kubernetes.io/proxy-send-timeout"], "86400")
+                self.assertEqual(annotations["nginx.ingress.kubernetes.io/proxy-body-size"], "20972590")
+                self.assertNotIn("nginx.ingress.kubernetes.io/rewrite-target", annotations)
+
+    def test_ingress_is_off_by_default(self) -> None:
+        self.assertFalse([doc for doc in render() if doc["kind"] == "Ingress"])
 
 
 if __name__ == "__main__":

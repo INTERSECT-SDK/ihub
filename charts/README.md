@@ -20,8 +20,9 @@ helm search repo intersect-ihub
 - Stores, each a single-replica StatefulSet that can be turned off in favour of
   an existing service: PostgreSQL, Redis, and RustFS (S3-compatible project
   file storage).
-- Optionally, a Gateway API `HTTPRoute` for every iHub path, attached to an
-  existing Gateway.
+- Optionally, routing for every iHub path: Ingresses for ingress-nginx
+  (`ingress`), or a Gateway API `HTTPRoute` attached to an existing Gateway
+  (`httpRoute`).
 
 It does not deploy Keycloak, the INTERSECT message broker, or the campaign
 orchestrator. Those come from the

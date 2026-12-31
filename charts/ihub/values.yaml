@@ -185,6 +185,17 @@ rustfs:
     storageClass: ""
   resources: {}
 
+# Ingresses for every iHub path, for the ingress-nginx controller: path
+# rewrites, the 24h WebSocket timeouts and the request body limit use its
+# annotations. Use either this or httpRoute.
+ingress:
+  enabled: false
+  className: ""
+  # Added to every iHub Ingress, e.g. a cert-manager issuer.
+  annotations: {}
+  # TLS certificate Secret for the publicUrl host; empty serves plain HTTP.
+  tlsSecretName: ""
+
 # Gateway API route for every iHub path, attached to an existing Gateway.
 # Request body limits are not part of the Gateway API; the server enforces
 # server.projectFileUploadMaxBytes itself.
