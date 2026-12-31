@@ -1,0 +1,81 @@
+{{- if .Values.postgresql.enabled }}
+{{- $name := include "ihub.componentName" (list "postgresql" .) }}
+{{- $auth := .Values.postgresql.auth }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ihub.labels" (list "postgresql" .) | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ihub.selectorLabels" (list "postgresql" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ihub.selectorLabels" (list "postgresql" .) | nindent 8 }}
+    spec:
+      # The bitnami PostgreSQL image runs as 1001.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        fsGroup: 1001
+      containers:
+        - name: postgresql
+          image: "{{ .Values.postgresql.image.repository }}:{{ .Values.postgresql.image.tag }}"
+          imagePullPolicy: {{ .Values.postgresql.image.pullPolicy }}
+          securityContext:
+            {{- include "ihub.containerSecurityContext" . | nindent 12 }}
+          ports:
+            - name: postgresql
+              containerPort: 5432
+          env:
+            - name: POSTGRESQL_USERNAME
+              value: {{ $auth.username | quote }}
+            {{- include "ihub.credentialEnv" (list "POSTGRESQL_PASSWORD" $auth.password) | nindent 12 }}
+            - name: POSTGRESQL_DATABASE
+              value: {{ $auth.database | quote }}
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "exec pg_isready -h 127.0.0.1 -U \"$POSTGRESQL_USERNAME\" -d \"$POSTGRESQL_DATABASE\""]
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "exec pg_isready -h 127.0.0.1 -U \"$POSTGRESQL_USERNAME\" -d \"$POSTGRESQL_DATABASE\""]
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 6
+          volumeMounts:
+            - name: data
+              mountPath: /bitnami/postgresql
+          resources:
+            {{- toYaml .Values.postgresql.resources | nindent 12 }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.postgresql.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.postgresql.persistence.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ihub.labels" (list "postgresql" .) | nindent 4 }}
+spec:
+  selector:
+    {{- include "ihub.selectorLabels" (list "postgresql" .) | nindent 4 }}
+  ports:
+    - name: postgresql
+      port: 5432
+      targetPort: postgresql
+{{- end }}

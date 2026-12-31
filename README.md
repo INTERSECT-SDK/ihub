@@ -299,7 +299,8 @@ Kubernetes `runAsNonRoot` can verify it. Earlier images ran as root.
 
 Configuration regression checks (Python standard library and Docker Compose;
 the Nginx header test also needs a running Docker daemon and a local
-`nginx:1.29` image, fetched with `docker pull nginx:1.29`):
+`nginx:1.29` image, fetched with `docker pull nginx:1.29`; the Helm chart tests
+need `helm` and PyYAML):
 
 ```sh
 python3 -m unittest discover -s tests/config -v
@@ -389,6 +390,21 @@ To **stop** or **destory** containers:
 ```
 pnpm run deploy:stop    # stop containers
 pnpm run deploy:down    # stop and destroy containers
+```
+
+### Kubernetes (Helm)
+
+The `charts/ihub` chart deploys iHub on Kubernetes from the published images,
+with KubeSpawner notebook pods and ReadWriteOnce volumes only. Keycloak, the
+message broker and the campaign orchestrator come from the
+[INTERSECT umbrella chart](https://github.com/INTERSECT-SDK/helm-charts).
+Merging a chart version bump to `main` publishes it to
+<https://intersect-sdk.github.io/ihub>; see [charts/README.md](charts/README.md)
+for installation. Check chart changes with:
+
+```sh
+charts/lint-charts.sh
+python3 -m unittest tests/config/test_helm_chart.py -v
 ```
 
 ## Contribution Guidelines

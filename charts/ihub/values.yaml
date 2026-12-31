@@ -1,0 +1,198 @@
+# iHub services, plus the PostgreSQL, Redis and RustFS stores they use. The
+# INTERSECT message broker, campaign orchestrator and Keycloak are not deployed
+# here: they come from the INTERSECT umbrella chart
+# (https://github.com/INTERSECT-SDK/helm-charts) or another existing install.
+#
+# Credentials use one block shape:
+#   {isSecret: false, hardcoded: "<value>"} or
+#   {isSecret: true, secretName: "<Secret>", secretKey: "<key>"}
+
+# URL users open iHub at: scheme and host, no path (https://ihub.example.com).
+# Builds the OAuth redirect URLs and the HTTPRoute hostname; https also turns
+# on secure JupyterHub cookies.
+publicUrl: ""
+
+image:
+  registry: ghcr.io/intersect-sdk
+  # Tag for every iHub image; defaults to the chart appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# "production" refuses auth.mode=dev_bypass.
+environment: production
+logLevel: INFO
+
+auth:
+  # "oauth" (Keycloak) or "dev_bypass" (local development only; every visitor
+  # is signed in as auth.devUser).
+  mode: oauth
+  devUser:
+    email: dev.user@example.com
+    name: Dev User
+  oauth:
+    # Realm URL the browser uses, up to (not including) the endpoint name:
+    # https://keycloak.example.com/realms/<realm>/protocol/openid-connect
+    realmBaseUrl: ""
+    # Realm URL the server and hub use for tokens, keys and user info from
+    # inside the cluster; defaults to realmBaseUrl.
+    internalRealmBaseUrl: ""
+    scope: openid email
+    # One Keycloak client serves both the server and JupyterHub.
+    clientId: ""
+    clientSecret:
+      isSecret: false
+      hardcoded: ""
+      secretName: ""
+      secretKey: ""
+  # Signs the server's session cookies. Required.
+  sessionSecret:
+    isSecret: false
+    hardcoded: ""
+    secretName: ""
+    secretKey: ""
+
+# The server runs as a single pod, replaced (not rolled) on upgrade, because its
+# campaign listeners are process-local. Migrations run on startup.
+server:
+  # Set uniquely per iHub instance when instances share a broker.
+  reservedBrokerQueueName: ihub
+  projectFileUploadMaxBytes: 10485760
+  extraEnv: []
+  resources: {}
+
+# Optional seed broker the server connects to on startup, such as the umbrella
+# chart's RabbitMQ. Other brokers can be registered at runtime in iHub.
+broker:
+  enabled: false
+  host: ""
+  port: 5672
+  protocol: amqp0.9.1
+  label: INTERSECT Broker
+  username: ""
+  password:
+    isSecret: false
+    hardcoded: ""
+    secretName: ""
+    secretKey: ""
+
+# Campaign orchestrator for the seed broker (for example the umbrella chart's).
+orchestrator:
+  url: ""
+  apiKey:
+    isSecret: false
+    hardcoded: ""
+    secretName: ""
+    secretKey: ""
+
+ui:
+  resources: {}
+marketplace:
+  resources: {}
+docs:
+  resources: {}
+mcp:
+  resources: {}
+
+jupyterhub:
+  # API token the server uses to manage JupyterHub users and servers. Required.
+  adminToken:
+    isSecret: false
+    hardcoded: ""
+    secretName: ""
+    secretKey: ""
+  # Hub database and cookie secret (ReadWriteOnce).
+  persistence:
+    size: 1Gi
+    storageClass: ""
+  resources: {}
+  notebook:
+    # Defaults to <image.registry>/ihub-notebook:<tag>.
+    image: ""
+    # Each user's home directory is a ReadWriteOnce PVC of this size.
+    storageCapacity: 10Gi
+    # Empty uses the cluster's default StorageClass.
+    storageClass: ""
+
+# Project files live in an S3-compatible bucket owned by the server. The server
+# creates the bucket on startup.
+projectStore:
+  bucket: ihub-projects
+  # Only used when rustfs.enabled=false.
+  endpointUrl: ""
+  accessKey:
+    isSecret: false
+    hardcoded: ""
+    secretName: ""
+    secretKey: ""
+  secretKey:
+    isSecret: false
+    hardcoded: ""
+    secretName: ""
+    secretKey: ""
+
+postgresql:
+  # false points the server at postgresql.external instead.
+  enabled: true
+  image:
+    repository: bitnamilegacy/postgresql
+    tag: "17"
+    pullPolicy: IfNotPresent
+  auth:
+    username: ihub_username
+    password:
+      isSecret: false
+      hardcoded: ""
+      secretName: ""
+      secretKey: ""
+    database: ihub
+  external:
+    host: ""
+    port: 5432
+  persistence:
+    size: 8Gi
+    storageClass: ""
+  resources: {}
+
+redis:
+  # false points the server at redis.external instead.
+  enabled: true
+  image:
+    repository: redis
+    tag: 8.6-trixie
+    pullPolicy: IfNotPresent
+  external:
+    host: ""
+    port: 6379
+  persistence:
+    size: 1Gi
+    storageClass: ""
+  resources: {}
+
+rustfs:
+  # false points the server at projectStore.endpointUrl instead. Uses the
+  # projectStore access and secret keys.
+  enabled: true
+  image:
+    repository: rustfs/rustfs
+    tag: 1.0.7
+    pullPolicy: IfNotPresent
+  persistence:
+    size: 20Gi
+    storageClass: ""
+  resources: {}
+
+# Gateway API route for every iHub path, attached to an existing Gateway.
+# Request body limits are not part of the Gateway API; the server enforces
+# server.projectFileUploadMaxBytes itself.
+httpRoute:
+  enabled: false
+  # For example: [{name: shared-gateway, namespace: gateway-system}]
+  parentRefs: []
+  # Request timeout for /api and /ijupyterhub (WebSockets, long requests),
+  # matching the Compose Nginx proxy. Empty leaves the Gateway default.
+  longRequestTimeout: 86400s
+  annotations: {}

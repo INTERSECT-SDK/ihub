@@ -1,0 +1,155 @@
+{{- include "ihub.validations" . }}
+{{- $oauth := .Values.auth.oauth }}
+{{- $internalRealm := include "ihub.oauthInternalRealmBaseUrl" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ihub.componentName" (list "server" .) }}
+  labels:
+    {{- include "ihub.labels" (list "server" .) | nindent 4 }}
+spec:
+  # Campaign listeners are process-local, so only one server pod may run.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "ihub.selectorLabels" (list "server" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ihub.selectorLabels" (list "server" .) | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: server
+          image: {{ include "ihub.image" (list "ihub-server" .) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "ihub.containerSecurityContext" . | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: LOG_LEVEL
+              value: {{ .Values.logLevel | quote }}
+            - name: ENVIRONMENT
+              value: {{ .Values.environment | quote }}
+            - name: VERSION
+              value: {{ default .Chart.AppVersion .Values.image.tag | quote }}
+            - name: AUTH_MODE
+              value: {{ .Values.auth.mode | quote }}
+            {{- if eq .Values.auth.mode "dev_bypass" }}
+            - name: DEV_AUTH_EMAIL
+              value: {{ .Values.auth.devUser.email | quote }}
+            - name: DEV_AUTH_NAME
+              value: {{ .Values.auth.devUser.name | quote }}
+            {{- end }}
+            - name: PROJECT_FILE_UPLOAD_MAX_BYTES
+              value: {{ .Values.server.projectFileUploadMaxBytes | int64 | quote }}
+            - name: RESERVED_BROKER_QUEUE_NAME
+              value: {{ .Values.server.reservedBrokerQueueName | quote }}
+            - name: POSTGRESQL_HOST
+              value: {{ include "ihub.postgresqlHost" . | quote }}
+            - name: POSTGRESQL_PORT
+              value: {{ include "ihub.postgresqlPort" . | quote }}
+            - name: POSTGRESQL_USERNAME
+              value: {{ .Values.postgresql.auth.username | quote }}
+            {{- include "ihub.credentialEnv" (list "POSTGRESQL_PASSWORD" .Values.postgresql.auth.password) | nindent 12 }}
+            - name: POSTGRESQL_DATABASE
+              value: {{ .Values.postgresql.auth.database | quote }}
+            - name: REDIS_HOST
+              value: {{ include "ihub.redisHost" . | quote }}
+            - name: REDIS_PORT
+              value: {{ include "ihub.redisPort" . | quote }}
+            - name: JH_HOST
+              value: http://{{ include "ihub.jupyterhubName" . }}:8000/ijupyterhub
+            {{- include "ihub.credentialEnv" (list "JH_ADMIN_TOKEN" .Values.jupyterhub.adminToken) | nindent 12 }}
+            - name: PROJECT_STORE_S3_ENDPOINT_URL
+              value: {{ include "ihub.projectStoreEndpointUrl" . | quote }}
+            - name: PROJECT_STORE_S3_BUCKET
+              value: {{ .Values.projectStore.bucket | quote }}
+            {{- include "ihub.credentialEnv" (list "PROJECT_STORE_S3_ACCESS_KEY" .Values.projectStore.accessKey) | nindent 12 }}
+            {{- include "ihub.credentialEnv" (list "PROJECT_STORE_S3_SECRET_KEY" .Values.projectStore.secretKey) | nindent 12 }}
+            {{- if .Values.broker.enabled }}
+            - name: BROKER_ENABLED
+              value: "true"
+            - name: BROKER_HOST
+              value: {{ .Values.broker.host | quote }}
+            - name: BROKER_PORT
+              value: {{ .Values.broker.port | quote }}
+            - name: BROKER_PROTOCOL
+              value: {{ .Values.broker.protocol | quote }}
+            - name: BROKER_LABEL
+              value: {{ .Values.broker.label | quote }}
+            - name: BROKER_USERNAME
+              value: {{ .Values.broker.username | quote }}
+            {{- include "ihub.credentialEnv" (list "BROKER_PASSWORD" .Values.broker.password) | nindent 12 }}
+            {{- end }}
+            {{- if .Values.orchestrator.url }}
+            - name: ORCHESTRATOR_URL
+              value: {{ .Values.orchestrator.url | quote }}
+            {{- include "ihub.credentialEnv" (list "ORCHESTRATOR_API_KEY" .Values.orchestrator.apiKey) | nindent 12 }}
+            {{- end }}
+            {{- include "ihub.credentialEnv" (list "SESSION_SECRET" .Values.auth.sessionSecret) | nindent 12 }}
+            {{- if eq .Values.auth.mode "oauth" }}
+            - name: SCOPE
+              value: {{ $oauth.scope | quote }}
+            - name: CLIENT_ID
+              value: {{ $oauth.clientId | quote }}
+            {{- include "ihub.credentialEnv" (list "CLIENT_SECRET" $oauth.clientSecret) | nindent 12 }}
+            - name: KEYCLOAK_AUTHORIZE_URL
+              value: {{ printf "%s/auth" ($oauth.realmBaseUrl | trimSuffix "/") | quote }}
+            - name: KEYCLOAK_TOKEN_URL
+              value: {{ printf "%s/token" $internalRealm | quote }}
+            - name: KEYCLOAK_JWKS_URL
+              value: {{ printf "%s/certs" $internalRealm | quote }}
+            {{- end }}
+            - name: OAUTH_REDIRECT_URL
+              value: {{ printf "%s/hub/auth" .Values.publicUrl | quote }}
+            - name: OAUTH_CALLBACK_URL
+              value: {{ printf "%s/api/v1/auth/callback" .Values.publicUrl | quote }}
+            - name: OAUTH_UNAUTHORIZED_REDIRECT_URL
+              value: {{ printf "%s/hub/unauthorized" .Values.publicUrl | quote }}
+            {{- with .Values.server.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /api/v1/healthcheck/live
+              port: http
+            periodSeconds: 10
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /api/v1/healthcheck
+              port: http
+            periodSeconds: 10
+          # Migrations run on startup.
+          startupProbe:
+            httpGet:
+              path: /api/v1/healthcheck/live
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          resources:
+            {{- toYaml .Values.server.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ihub.componentName" (list "server" .) }}
+  labels:
+    {{- include "ihub.labels" (list "server" .) | nindent 4 }}
+spec:
+  selector:
+    {{- include "ihub.selectorLabels" (list "server" .) | nindent 4 }}
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

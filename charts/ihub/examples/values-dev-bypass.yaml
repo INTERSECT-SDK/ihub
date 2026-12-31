@@ -1,0 +1,28 @@
+# Example values for a local development cluster: dev_bypass sign-in and every
+# credential inline. Reach it with
+#   kubectl port-forward svc/<release>-ihub-marketplace 8080:3001
+# or enable httpRoute. For anything shared, use
+# values-umbrella-existing-secret.yaml instead.
+
+publicUrl: http://localhost:8080
+environment: development
+
+auth:
+  mode: dev_bypass
+  sessionSecret:
+    hardcoded: dev-secret-changeme
+
+jupyterhub:
+  adminToken:
+    hardcoded: ihub_jupyter_hub_secret_key
+
+projectStore:
+  accessKey:
+    hardcoded: ihub_rustfs_access
+  secretKey:
+    hardcoded: ihub_rustfs_secret
+
+postgresql:
+  auth:
+    password:
+      hardcoded: ihub_password
