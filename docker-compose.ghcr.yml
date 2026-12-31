@@ -10,19 +10,11 @@
 # campaign orchestrator. Override any ${VAR:-default} below via `.env` (see
 # .env.example). Pin a release with IHUB_VERSION (for example 0.118.2).
 
-# JupyterHub's DockerSpawner mounts volumes by their Compose-prefixed names
-# (ihub-services_ihub_projects, ...), so the project name must stay fixed.
+# A fixed project name keeps the Compose-prefixed volume names (and the data
+# in them) stable across checkouts.
 name: ihub-services
 
 services:
-  projects-volume-init:
-    container_name: ihub-projects-volume-init
-    image: busybox:1.36
-    command: sh -c "mkdir -p /projects && chown -R 1000:100 /projects && find /projects -type d -exec chmod 2775 {} + && find /projects -type f -exec chmod 0664 {} +"
-    restart: "no"
-    volumes:
-      - ihub_projects:/projects
-
   nginx:
     container_name: ihub-nginx
     image: nginx:1.29
@@ -130,6 +122,10 @@ services:
       # JupyterHub
       JH_ADMIN_TOKEN: ${JUPYTER_HUB_ADMIN_TOKEN:-${JUYTER_HUB_ADMIN_TOKEN:-ihub_jupyter_hub_secret_key}}
       JH_HOST: http://ihub-jupyterhub:8000/ijupyterhub
+      # Project files live in RustFS; notebook servers sync them via the API.
+      PROJECT_STORE_S3_ENDPOINT_URL: http://ihub-rustfs:9000
+      PROJECT_STORE_S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-ihub_rustfs_access}
+      PROJECT_STORE_S3_SECRET_KEY: ${RUSTFS_SECRET_KEY:-ihub_rustfs_secret}
       # INTERSECT broker (auto-created and connected on startup)
       BROKER_ENABLED: "true"
       BROKER_HOST: ${BROKER_HOST:-ihub-broker}
@@ -156,6 +152,8 @@ services:
       OAUTH_CALLBACK_URL: ${OAUTH_CALLBACK_URL:-http://localhost:${IHUB_HTTP_PORT:-8080}/api/v1/auth/callback}
       OAUTH_UNAUTHORIZED_REDIRECT_URL: ${OAUTH_UNAUTHORIZED_REDIRECT_URL:-http://localhost:${IHUB_HTTP_PORT:-8080}/hub/unauthorized}
     depends_on:
+      rustfs:
+        condition: service_healthy
       database:
         condition: service_healthy
       redis:
@@ -190,6 +188,8 @@ services:
       DOCKER_NETWORK_NAME: ihub_internal_network
       DOCKER_NOTEBOOK_IMAGE: ${DOCKER_NOTEBOOK_IMAGE:-ghcr.io/intersect-sdk/ihub-notebook:${IHUB_VERSION:-latest}}
       DOCKER_NOTEBOOK_DIR: /home/jovyan/work
+      # Notebook servers sync project files through this iHub API URL.
+      IHUB_API_URL: http://ihub-server:8000
       JUPYTER_PUBLIC_URL: ${JUPYTER_PUBLIC_URL:-http://localhost:${IHUB_HTTP_PORT:-8080}/ijupyterhub}
       JUPYTER_VALIDATE_CERT: ${JUPYTER_VALIDATE_CERT:-False}
       JUPYTERHUB_SECURE_COOKIES: ${JUPYTERHUB_SECURE_COOKIES:-False}
@@ -207,9 +207,6 @@ services:
       OAUTH_TOKEN_URL: ${KEYCLOAK_TOKEN_URL:-${keycloak_token_url:-}}
       OAUTH_USERDATA_URL: ${OAUTH_USERDATA_URL:-}
       JUPYTER_OAUTH_CALLBACK_URL: ${JUPYTER_OAUTH_CALLBACK_URL:-http://localhost:${IHUB_HTTP_PORT:-8080}/ijupyterhub/hub/oauth_callback}
-    depends_on:
-      projects-volume-init:
-        condition: service_completed_successfully
     networks:
       - internal
 
@@ -342,6 +339,3 @@ volumes:
   ihub_rustfs_data:
   ihub_jupyter_data:
   ihub_keycloak_data:
-  # Keep this name aligned with DockerSpawner's fixed volume mount.
-  ihub_projects:
-    name: ihub-services_ihub_projects

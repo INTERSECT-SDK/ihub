@@ -219,12 +219,21 @@ OAuth redirect, callback, unauthorized-page, and Jupyter public/callback URLs
 follow `IHUB_HTTP_PORT` (default `8080`), including with a copied `.env.example`.
 The lightweight and dev-full stacks continue to publish port `8080`.
 
-Notebook servers start from `ghcr.io/intersect-sdk/ihub-notebook`, which
-ships the Jupyter server config and downloads a project's files from the iHub
-API before its kernel starts (when the hub sets `IHUB_API_URL`). Releases
-before 0.119.0 have no notebook image; with those, set
+Project files live in the RustFS bucket (`PROJECT_STORE=s3`, the default).
+Notebook servers start from `ghcr.io/intersect-sdk/ihub-notebook`, which ships
+the Jupyter server config and keeps a copy of each project a user opens under
+`projects/<id>/` on their own volume, synced with the iHub API (`IHUB_API_URL`)
+when a kernel starts and every 30 seconds (`IHUB_SYNC_INTERVAL`). When a file
+changed in both places, the store keeps its copy and the local one is uploaded
+as `<name>.conflict-<user>.<ext>`, shown with a Conflict badge in the file
+tree. Releases before 0.119.0 have no notebook image; with those, set
 `DOCKER_NOTEBOOK_IMAGE=quay.io/jupyterhub/singleuser:5.4.2`. The other
 Compose files build the image locally as `ihub-notebook:local`.
+
+Deployments from before 0.119.0 kept project files in the shared
+`ihub-services_ihub_projects` volume, which Compose no longer mounts. Copy them
+into the bucket once with `python -m ihub_server.tools.migrate_project_files`
+(see Production Deployment); the volume itself is left untouched.
 
 For another hostname or an external proxy, set explicit `OAUTH_REDIRECT_URL`,
 `OAUTH_CALLBACK_URL`, `OAUTH_UNAUTHORIZED_REDIRECT_URL`, `JUPYTER_PUBLIC_URL`,

@@ -51,13 +51,10 @@ class SpawnerConfigTests(unittest.TestCase):
         self.assertEqual(config.JupyterHub.spawner_class, "dockerspawner.DockerSpawner")
         self.assertEqual(config.DockerSpawner.image, DOCKER_ENV["DOCKER_NOTEBOOK_IMAGE"])
         self.assertEqual(config.DockerSpawner.network_name, "ihub-network")
+        # Each user has only their own volume: the image ships its server config
+        # and syncs project files from the iHub API instead of a shared volume.
         self.assertEqual(
-            config.DockerSpawner.volumes["ihub-services_ihub_projects"],
-            "/home/{username}/projects",
-        )
-        # The notebook image ships its server config; no shared config volume.
-        self.assertNotIn(
-            "ihub-services_ihub_jupyter_single_user_config", config.DockerSpawner.volumes
+            config.DockerSpawner.volumes, {"jupyterhub-user-{username}": "/home/{username}"}
         )
 
     def test_kubernetes_spawner_needs_no_docker_settings(self) -> None:

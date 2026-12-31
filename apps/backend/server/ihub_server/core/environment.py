@@ -68,10 +68,10 @@ class Settings(BaseSettings):
     DEV_AUTH_NAME: str = Field(default="Local Dev User")
     PROJECT_FILE_UPLOAD_MAX_BYTES: PositiveInt = Field(default=10 * 1024 * 1024)
 
-    # Where project files live: "jupyter" (the shared notebook volume, today's
-    # behavior) or "s3" (an S3-compatible bucket such as RustFS, owned by the
-    # server). The PROJECT_STORE_S3_* connection settings are only required for "s3".
-    PROJECT_STORE: ProjectStoreName = "jupyter"
+    # Where project files live: "s3" (an S3-compatible bucket such as RustFS,
+    # owned by the server; notebook servers sync from it) or "jupyter" (the legacy
+    # shared notebook volume). The PROJECT_STORE_S3_* settings are required for "s3".
+    PROJECT_STORE: ProjectStoreName = "s3"
     PROJECT_STORE_S3_ENDPOINT_URL: str | None = None
     PROJECT_STORE_S3_ACCESS_KEY: str | None = None
     PROJECT_STORE_S3_SECRET_KEY: str | None = None

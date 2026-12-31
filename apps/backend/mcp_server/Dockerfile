@@ -53,7 +53,7 @@ ENV PORT=8100
 EXPOSE 8100
 
 # Run as a fixed numeric non-root user so Kubernetes runAsNonRoot can verify it.
-# 1000:100 matches the Jupyter images that share the ihub_projects volume.
+# 1000:100 matches the user of the Jupyter notebook images.
 # Application files stay root-owned and read-only to this user.
 RUN useradd --uid 1000 --gid 100 --create-home --shell /usr/sbin/nologin ihub
 USER 1000:100

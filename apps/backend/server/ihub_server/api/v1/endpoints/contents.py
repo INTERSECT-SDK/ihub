@@ -46,6 +46,8 @@ if TYPE_CHECKING:
     from ihub_server.services.project_files import ProjectFileService
 
 SUPPORTED_UPLOAD_EXTENSIONS = (".icmp", ".ipynb", ".ichat", ".ivis", ".txt", ".json")
+# Subject prefix for principals authenticated by a notebook server's JupyterHub token.
+HUB_TOKEN_SUBJECT_PREFIX = "jupyterhub:"
 PROJECT_FILE_UPLOAD_MAX_BYTES = settings.PROJECT_FILE_UPLOAD_MAX_BYTES
 # Under PROJECT_STORE=s3 every user edits the same stored file, so upload and
 # rename locks are shared across users instead of scoped to one Jupyter server.
@@ -105,7 +107,7 @@ async def get_sync_principal(
     if owner is None:
         raise HTTPException(status_code=401, detail="Authentication required")
     email = owner.strip().lower()
-    return Principal(subject_id=f"jupyterhub:{email}", email=email)
+    return Principal(subject_id=f"{HUB_TOKEN_SUBJECT_PREFIX}{email}", email=email)
 
 
 SyncPrincipalDep = Annotated[Principal, Depends(get_sync_principal)]
@@ -302,7 +304,12 @@ async def save_content(
             project_id = _project_id_from_save_path(path)
             user_id = upload_dependencies.project_service.resolve_user_by_email(principal.email)
             upload_dependencies.project_service.require_edit_access(project_id, user_id)
-            _validate_base64_upload(path, content)
+            # The type allowlist is for browser uploads; sync mirrors whatever kernels write.
+            _validate_base64_upload(
+                path,
+                content,
+                any_extension=principal.subject_id.startswith(HUB_TOKEN_SUBJECT_PREFIX),
+            )
         except ServiceError as exc:
             raise _http_exception(exc) from exc
 
@@ -689,8 +696,13 @@ def _filename_extension(filename: str) -> str:
     return filename[extension_index:] if extension_index > 0 else ""
 
 
-def _validate_base64_upload(path: str, content: Mapping[str, object]) -> bool:
-    """Validate upload-only fields while leaving existing text saves unchanged."""
+def _validate_base64_upload(
+    path: str, content: Mapping[str, object], *, any_extension: bool = False
+) -> bool:
+    """Validate upload-only fields while leaving existing text saves unchanged.
+
+    ``any_extension`` skips the file type allowlist; name and size checks still apply.
+    """
     if content.get("format") != "base64":
         return False
 
@@ -711,7 +723,7 @@ def _validate_base64_upload(path: str, content: Mapping[str, object]) -> bool:
 
     extension_index = filename.rfind(".")
     extension = filename[extension_index:].casefold() if extension_index > 0 else ""
-    if extension not in SUPPORTED_UPLOAD_EXTENSIONS:
+    if not any_extension and extension not in SUPPORTED_UPLOAD_EXTENSIONS:
         supported = ", ".join(SUPPORTED_UPLOAD_EXTENSIONS)
         msg = f"Unsupported file extension. Supported extensions: {supported}."
         raise BadRequestError(msg)

@@ -371,11 +371,7 @@ class ComposePublicURLTests(unittest.TestCase):
             "RUSTFS_SECRET_KEY": "custom-secret",
         }
         with tempfile.TemporaryDirectory() as directory:
-            for compose in (
-                "docker-compose.ghcr.yml",
-                "docker-compose.dev.yml",
-                "docker-compose.dev-full.yml",
-            ):
+            for compose in COMPOSE_VARIANTS:
                 with self.subTest(compose=compose):
                     rustfs = self.resolve(
                         Path(directory), credentials, example=True, compose=compose
@@ -418,33 +414,28 @@ class ComposePublicURLTests(unittest.TestCase):
                         "http://localhost:8080/ijupyterhub",
                     )
 
-    def test_spawner_shared_volumes_have_fixed_host_names(self) -> None:
-        expected_names = {
-            "ihub_projects": "ihub-services_ihub_projects",
-        }
+    def test_projects_live_in_the_s3_store_not_a_shared_volume(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             for compose in COMPOSE_VARIANTS:
                 with self.subTest(compose=compose):
                     config = self.resolve_config(
                         Path(directory), {}, example=True, compose=compose
                     )
-                    for volume, expected_name in expected_names.items():
+                    services = config["services"]
+                    self.assertNotIn("projects-volume-init", services)
+                    self.assertNotIn("ihub_projects", config["volumes"])
+                    # Notebook servers sync project files through the iHub API.
+                    self.assertTrue(
+                        services["ihub-jupyterhub"]["environment"]["IHUB_API_URL"]
+                    )
+                    # The dev stack runs the API server on the host (server .env).
+                    if "server" in services:
+                        server = services["server"]["environment"]
+                        self.assertEqual(server.get("PROJECT_STORE", "s3"), "s3")
                         self.assertEqual(
-                            config["volumes"][volume]["name"], expected_name
+                            server["PROJECT_STORE_S3_ENDPOINT_URL"],
+                            "http://ihub-rustfs:9000",
                         )
-
-                    init_volumes = config["services"]["projects-volume-init"][
-                        "volumes"
-                    ]
-                    projects_mount = next(
-                        volume
-                        for volume in init_volumes
-                        if volume["target"] == "/projects"
-                    )
-                    self.assertEqual(
-                        config["volumes"][projects_mount["source"]]["name"],
-                        expected_names["ihub_projects"],
-                    )
 
     def test_notebook_servers_use_the_ihub_notebook_image(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
