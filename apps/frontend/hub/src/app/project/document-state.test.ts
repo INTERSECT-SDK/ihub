@@ -6,6 +6,7 @@ import {
   applyDocumentContentUpdate,
   assertSuccessfulSaveResponse,
   buildDocumentKey,
+  createdDocumentAtPath,
   flushDocumentSaveBarrier,
   getActiveLoadedDocument,
   getDocumentSaveFailureMessage,
@@ -675,4 +676,15 @@ test('file extension normalization is case-insensitive', () => {
   assert.equal(getNormalizedFileExtension('notes.TXT'), 'txt')
   assert.equal(getNormalizedFileExtension('data.JSON'), 'json')
   assert.equal(getNormalizedFileExtension('diagram.icmp'), 'icmp')
+})
+
+test('a created document carries its contents path like a loaded one', () => {
+  const created = createdDocumentAtPath(
+    { type: 'notebook', name: 'New Notebook 1.ipynb', content: { cells: [] } },
+    'projects/project-a/New Notebook 1.ipynb',
+  )
+
+  assert.equal(created.path, 'projects/project-a/New Notebook 1.ipynb')
+  assert.equal(created.name, 'New Notebook 1.ipynb')
+  assert.deepEqual(created.content, { cells: [] })
 })
