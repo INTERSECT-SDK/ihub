@@ -53,6 +53,7 @@ import {
   applyDocumentContentUpdate,
   assertSuccessfulSaveResponse,
   buildDocumentKey,
+  createdDocumentAtPath,
   flushDocumentSaveBarrier,
   getActiveLoadedDocument,
   getDocumentSaveFailureMessage,
@@ -761,7 +762,7 @@ export default function ClientPage({ project_id, file_path }: ClientPageProps) {
           )
 
           if (createFileResponse.ok) {
-            return empty_document
+            return createdDocumentAtPath(empty_document, requestedContentPath)
           }
 
           if (createFileResponse.status === 409) {

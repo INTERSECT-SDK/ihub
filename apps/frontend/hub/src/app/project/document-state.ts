@@ -298,6 +298,18 @@ export function getDocumentSaveFailureMessage(error: unknown): string {
   return 'Your latest changes could not be saved. Retry when ready.'
 }
 
+/**
+ * Returns a newly created document with the contents path that a loaded
+ * document gets from the server, so editors that need `path` (such as the
+ * notebook's kernel sessions) work before the file is first reloaded.
+ */
+export function createdDocumentAtPath<T extends EditorDocument>(
+  document: T,
+  contentPath: string,
+): T & { path: string } {
+  return { ...document, path: contentPath }
+}
+
 export function parseLoadedDocumentContent(
   document: EditorDocument,
   options: ParseLoadedDocumentContentOptions = {},
