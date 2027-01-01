@@ -1,0 +1,52 @@
+{{- if .Values.httpRoute.enabled }}
+{{- /* Mirrors the locations in apps/backend/nginx/default.conf. */ -}}
+{{- $host := regexReplaceAll "^https?://" .Values.publicUrl "" | splitList ":" | first }}
+{{- $timeout := .Values.httpRoute.longRequestTimeout }}
+{{- $routes := list
+  (dict "path" "/hub" "component" "ui" "port" 3000)
+  (dict "path" "/ijupyterhub" "component" "jupyterhub" "port" 8000 "long" true)
+  (dict "path" "/docs" "component" "docs" "port" 3002 "rewrite" "/")
+  (dict "path" "/api" "component" "server" "port" 8000 "long" true)
+  (dict "path" "/api-docs" "component" "server" "port" 8000 "rewrite" "/docs")
+  (dict "path" "/openapi.json" "component" "server" "port" 8000 "exact" true)
+  (dict "path" "/ihub_mcp" "component" "mcp" "port" 8100 "rewrite" "/")
+  (dict "path" "/" "component" "marketplace" "port" 3001)
+}}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "ihub.fullname" . }}
+  labels:
+    {{- include "ihub.labels" (list "gateway" .) | nindent 4 }}
+  {{- with .Values.httpRoute.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- toYaml .Values.httpRoute.parentRefs | nindent 4 }}
+  hostnames:
+    - {{ $host | quote }}
+  rules:
+    {{- range $route := $routes }}
+    - matches:
+        - path:
+            type: {{ if $route.exact }}Exact{{ else }}PathPrefix{{ end }}
+            value: {{ $route.path }}
+      {{- with $route.rewrite }}
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: {{ . }}
+      {{- end }}
+      backendRefs:
+        - name: {{ include "ihub.componentName" (list $route.component $) }}
+          port: {{ $route.port }}
+      {{- if and $route.long $timeout }}
+      timeouts:
+        request: {{ $timeout }}
+      {{- end }}
+    {{- end }}
+{{- end }}

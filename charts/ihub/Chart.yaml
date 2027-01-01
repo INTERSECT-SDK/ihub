@@ -1,0 +1,7 @@
+apiVersion: v2
+name: ihub
+description: Helm chart for iHub, the INTERSECT web hub
+type: application
+version: 0.1.0
+# Release version of the iHub images; image tags default to it.
+appVersion: "0.119.0"

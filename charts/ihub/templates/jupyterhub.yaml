@@ -1,0 +1,181 @@
+{{- $name := include "ihub.jupyterhubName" . }}
+{{- $oauth := .Values.auth.oauth }}
+{{- $internalRealm := include "ihub.oauthInternalRealmBaseUrl" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ihub.labels" (list "jupyterhub" .) | nindent 4 }}
+---
+# KubeSpawner creates and removes each user's notebook pod and home PVC in the
+# release namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ihub.labels" (list "jupyterhub" .) | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "persistentvolumeclaims", "secrets", "services"]
+    verbs: ["get", "watch", "list", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "watch", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ihub.labels" (list "jupyterhub" .) | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ihub.labels" (list "jupyterhub" .) | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.jupyterhub.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.jupyterhub.persistence.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ihub.labels" (list "jupyterhub" .) | nindent 4 }}
+spec:
+  # The hub keeps its SQLite database on a ReadWriteOnce volume.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "ihub.selectorLabels" (list "jupyterhub" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ihub.selectorLabels" (list "jupyterhub" .) | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The image runs as 1000:100; fsGroup makes /data writable for it.
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 100
+      containers:
+        - name: jupyterhub
+          image: {{ include "ihub.image" (list "ihub-jupyterhub" .) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "ihub.containerSecurityContext" . | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8000
+            - name: hub
+              containerPort: 8081
+          env:
+            - name: JUPYTERHUB_SPAWNER
+              value: kubernetes
+            - name: KUBESPAWNER_IMAGE
+              value: {{ default (include "ihub.image" (list "ihub-notebook" .)) .Values.jupyterhub.notebook.image | quote }}
+            - name: KUBESPAWNER_STORAGE_CAPACITY
+              value: {{ .Values.jupyterhub.notebook.storageCapacity | quote }}
+            {{- with .Values.jupyterhub.notebook.storageClass }}
+            - name: KUBESPAWNER_STORAGE_CLASS
+              value: {{ . | quote }}
+            {{- end }}
+            # Notebook pods reach the hub API and the iHub API (project sync)
+            # through these Services.
+            - name: JUPYTERHUB_HUB_CONNECT_URL
+              value: http://{{ $name }}:8081
+            - name: IHUB_API_URL
+              value: {{ include "ihub.serverUrl" . }}
+            - name: JUPYTER_PUBLIC_URL
+              value: {{ printf "%s/ijupyterhub" .Values.publicUrl | quote }}
+            - name: JUPYTERHUB_SECURE_COOKIES
+              value: {{ include "ihub.secureCookies" . | quote }}
+            - name: JUPYTER_SECURE_COOKIES
+              value: {{ include "ihub.secureCookies" . | quote }}
+            - name: ENVIRONMENT
+              value: {{ .Values.environment | quote }}
+            - name: AUTH_MODE
+              value: {{ .Values.auth.mode | quote }}
+            {{- if eq .Values.auth.mode "dev_bypass" }}
+            - name: DEV_AUTH_EMAIL
+              value: {{ .Values.auth.devUser.email | quote }}
+            - name: DEV_AUTH_NAME
+              value: {{ .Values.auth.devUser.name | quote }}
+            {{- end }}
+            {{- include "ihub.credentialEnv" (list "JH_ADMIN_TOKEN" .Values.jupyterhub.adminToken) | nindent 12 }}
+            {{- if eq .Values.auth.mode "oauth" }}
+            - name: SCOPE
+              value: {{ $oauth.scope | quote }}
+            - name: OAUTH_CLIENT_ID
+              value: {{ $oauth.clientId | quote }}
+            {{- include "ihub.credentialEnv" (list "OAUTH_CLIENT_SECRET" $oauth.clientSecret) | nindent 12 }}
+            - name: OAUTH_AUTHORIZE_URL
+              value: {{ printf "%s/auth" ($oauth.realmBaseUrl | trimSuffix "/") | quote }}
+            - name: OAUTH_TOKEN_URL
+              value: {{ printf "%s/token" $internalRealm | quote }}
+            - name: OAUTH_USERDATA_URL
+              value: {{ printf "%s/userinfo" $internalRealm | quote }}
+            - name: JUPYTER_OAUTH_CALLBACK_URL
+              value: {{ printf "%s/ijupyterhub/hub/oauth_callback" .Values.publicUrl | quote }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /ijupyterhub/hub/health
+              port: hub
+            periodSeconds: 10
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /ijupyterhub/hub/health
+              port: hub
+            periodSeconds: 10
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            {{- toYaml .Values.jupyterhub.resources | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $name }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ihub.labels" (list "jupyterhub" .) | nindent 4 }}
+spec:
+  selector:
+    {{- include "ihub.selectorLabels" (list "jupyterhub" .) | nindent 4 }}
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+    - name: hub
+      port: 8081
+      targetPort: hub

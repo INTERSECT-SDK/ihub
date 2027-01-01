@@ -1,0 +1,81 @@
+name: Helm Chart
+
+# Lints and tests charts/ on every PR. Pushes to main publish new chart
+# versions (bump version in Chart.yaml) to GitHub Pages with chart-releaser:
+# https://intersect-sdk.github.io/ihub
+on:
+  pull_request:
+    branches: [main, "release/**"]
+  push:
+    branches: [main, "release/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: helm lint and chart tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: azure/setup-helm@v4
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Lint and template examples
+        run: charts/lint-charts.sh
+
+      - name: Chart tests
+        run: |
+          python -m pip install pyyaml
+          python -m unittest tests/config/test_helm_chart.py -v
+
+  release:
+    name: publish to GitHub Pages
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.name "$GITHUB_ACTOR"
+          git config user.email "$GITHUB_ACTOR@users.noreply.github.com"
+
+      - uses: azure/setup-helm@v4
+
+      # Skips chart versions that already have a release.
+      - name: Run chart-releaser
+        uses: helm/chart-releaser-action@v1.7.0
+        env:
+          CR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          charts_dir: charts
+
+      - name: Sync GitHub Pages README
+        run: |
+          cp charts/README.md /tmp/gh-pages-readme.md
+          git fetch origin gh-pages:gh-pages
+          git checkout gh-pages
+          cp /tmp/gh-pages-readme.md README.md
+          git add README.md
+          if git diff --cached --quiet; then
+            echo "GitHub Pages README already up to date"
+            exit 0
+          fi
+          git commit -m "docs: update GitHub Pages Helm README"
+          git push origin gh-pages

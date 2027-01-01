@@ -1,0 +1,85 @@
+{{- if .Values.rustfs.enabled }}
+{{- $name := include "ihub.componentName" (list "rustfs" .) }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ihub.labels" (list "rustfs" .) | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ihub.selectorLabels" (list "rustfs" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ihub.selectorLabels" (list "rustfs" .) | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The image's rustfs user.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: rustfs
+          image: "{{ .Values.rustfs.image.repository }}:{{ .Values.rustfs.image.tag }}"
+          imagePullPolicy: {{ .Values.rustfs.image.pullPolicy }}
+          securityContext:
+            {{- include "ihub.containerSecurityContext" . | nindent 12 }}
+          ports:
+            - name: s3
+              containerPort: 9000
+          env:
+            {{- include "ihub.credentialEnv" (list "RUSTFS_ACCESS_KEY" .Values.projectStore.accessKey) | nindent 12 }}
+            {{- include "ihub.credentialEnv" (list "RUSTFS_SECRET_KEY" .Values.projectStore.secretKey) | nindent 12 }}
+            - name: RUSTFS_CONSOLE_ENABLE
+              value: "false"
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: s3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health/ready
+              port: s3
+            periodSeconds: 10
+            failureThreshold: 6
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            {{- toYaml .Values.rustfs.resources | nindent 12 }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.rustfs.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.rustfs.persistence.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ihub.labels" (list "rustfs" .) | nindent 4 }}
+spec:
+  selector:
+    {{- include "ihub.selectorLabels" (list "rustfs" .) | nindent 4 }}
+  ports:
+    - name: s3
+      port: 9000
+      targetPort: s3
+{{- end }}
